@@ -515,8 +515,9 @@ class App:
         self.gmail_canvas.bind("<Leave>", lambda _e: self._bind_gmail_wheel(False))
 
         log_frame = ttk.LabelFrame(bottom, text=" Nhật ký ", padding=6)
-        self.txt_log = tk.Text(log_frame, bg="#0f172a", fg="#d1fae5", insertbackground="#d1fae5",
+        self.txt_log = tk.Text(log_frame, bg="#0f172a", fg="#e2e8f0", insertbackground="#e2e8f0",
                                font=("Consolas", 9), wrap="word", relief="flat")
+        self.txt_log.tag_configure("log_ok", foreground="#22c55e", font=("Consolas", 9, "bold"))
         scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.txt_log.yview)
         self.txt_log.configure(yscrollcommand=scroll.set)
         self.txt_log.pack(side="left", fill="both", expand=True)
@@ -1887,7 +1888,8 @@ class App:
 
     def _log(self, message: str) -> None:
         stamped = self._stamp_log(message)
-        self.txt_log.insert("end", stamped + "\n")
+        tags = ("log_ok",) if ("HOÀN TẤT" in stamped or "HOAN TAT" in stamped) else ()
+        self.txt_log.insert("end", stamped + "\n", tags)
         self.txt_log.see("end")
 
     def _refresh_session_stats(self) -> None:

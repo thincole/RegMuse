@@ -136,7 +136,7 @@ class Runner:
                 selected_files=cfg.wg_selected_files,
                 log=self.log,
                 stop_event=self.force_stop_event,
-                max_tunnels=max(1, int(cfg.workers or 20)),
+                max_tunnels=min(max(1, int(cfg.workers or 9)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
             )
         self.vpn: OpenVPNManager | None = None
         self._vpn_uses = 0
@@ -627,9 +627,14 @@ class Runner:
             except WGError as exc:
                 self.log(f"! WireGuard: {exc}")
                 return {"ok": 0, "fail": 0, "total": total}
+            wg_cap_txt = (
+                f"{workers} luồng chia sẻ tối đa {self.wg_pool.max_tunnels} tunnel (tránh vượt trần 10 kết nối ProtonVPN"
+                if workers > self.wg_pool.max_tunnels
+                else f"{workers} luồng mỗi luồng 1 IP riêng (KHÔNG đổi IP máy thật"
+            )
             self.log(
                 f"Chế độ ProtonVPN WireGuard (wireproxy): {len(self.wg_pool.files)} file .conf — "
-                f"{workers} luồng mỗi luồng 1 IP riêng (KHÔNG đổi IP máy thật, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'})"
+                f"{wg_cap_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'})"
             )
         if self.vpn is not None:
             try:

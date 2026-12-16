@@ -306,11 +306,11 @@ class WireGuardPool:
       cua tunnel da bat (ref-counted) thay vi tao ket noi WireGuard trung lap.
     """
 
-    MAX_CONCURRENT_TUNNELS = 20
+    MAX_CONCURRENT_TUNNELS = 9
     IDLE_ROTATE_SECONDS = 185.0
-    MAX_TUNNEL_USES = 6
+    MAX_TUNNEL_USES = 10
     MAX_GATE_HITS = 3
-    ROTATE_PACE_SECONDS = 20.0
+    ROTATE_PACE_SECONDS = 30.0
 
     def __init__(
         self,
@@ -330,7 +330,7 @@ class WireGuardPool:
         self.selected_files = [str(x).strip().lower() for x in (selected_files or []) if str(x).strip()]
         self.log: Log = log or (lambda *_: None)
         self.stop_event = stop_event
-        self.max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), 40))
+        self.max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), self.MAX_CONCURRENT_TUNNELS))
         self.exe_path = ""
         self.files: list[str] = []
         self._cursor = 0

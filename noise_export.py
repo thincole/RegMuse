@@ -230,7 +230,7 @@ def import_account_to_hub(
         return False, "thiếu cookie hatch_sess"
 
     if not cookies.get("hatch_vml"):
-        info = warmup_noise_vm(cookies, cookies_exp=cookies_exp, tries=2, timeout=12.0)
+        info = warmup_noise_vm(cookies, cookies_exp=cookies_exp, tries=3, timeout=15.0)
         if info.get("cookies"):
             cookies = dict(info["cookies"])
         if info.get("cookies_exp"):
