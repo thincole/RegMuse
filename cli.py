@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 import threading
+import time
 
 from config import append_gmail94_accounts, append_otpgmail_accounts, append_shopmailmmo_accounts, load_config, save_config
 from gmail94 import Gmail94Client
@@ -198,7 +199,7 @@ def main() -> int:
             cfg.accounts = len(selected_emails)
 
     stop = threading.Event()
-    runner = Runner(cfg, lambda message: print(message, flush=True), stop, selected_emails=selected_emails)
+    runner = Runner(cfg, lambda message: print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True), stop, selected_emails=selected_emails)
     try:
         stats = runner.run()
     except KeyboardInterrupt:

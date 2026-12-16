@@ -136,6 +136,7 @@ class Runner:
                 selected_files=cfg.wg_selected_files,
                 log=self.log,
                 stop_event=self.force_stop_event,
+                max_tunnels=max(1, int(cfg.workers or 20)),
             )
         self.vpn: OpenVPNManager | None = None
         self._vpn_uses = 0
@@ -1644,9 +1645,9 @@ class Runner:
                     isinstance(exc, RescuableGateError) and exc.gate == "age_gate"
                 )
                 wg_gate_hit = (
-                    ("màn chào mừng" in low_msg)
-                    or ("xac nhan nguoi that" in low_msg)
+                    ("xac nhan nguoi that" in low_msg)
                     or wg_age_gate
+                    or ("danh sach cho" in low_msg)
                     or ("khong the tao tai khoan" in low_msg)
                 )
                 self._log_job(job, f"LỖI (lần {attempt}/3): {message}")

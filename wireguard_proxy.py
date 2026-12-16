@@ -306,11 +306,11 @@ class WireGuardPool:
       cua tunnel da bat (ref-counted) thay vi tao ket noi WireGuard trung lap.
     """
 
-    MAX_CONCURRENT_TUNNELS = 7
+    MAX_CONCURRENT_TUNNELS = 20
     IDLE_ROTATE_SECONDS = 185.0
     MAX_TUNNEL_USES = 6
     MAX_GATE_HITS = 3
-    ROTATE_PACE_SECONDS = 75.0
+    ROTATE_PACE_SECONDS = 20.0
 
     def __init__(
         self,
@@ -330,7 +330,7 @@ class WireGuardPool:
         self.selected_files = [str(x).strip().lower() for x in (selected_files or []) if str(x).strip()]
         self.log: Log = log or (lambda *_: None)
         self.stop_event = stop_event
-        self.max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), 9))
+        self.max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), 40))
         self.exe_path = ""
         self.files: list[str] = []
         self._cursor = 0
@@ -338,6 +338,7 @@ class WireGuardPool:
         self._refs: dict[str, int] = {}
         self._uses: dict[str, int] = {}
         self._gate_hits: dict[str, int] = {}
+        self._total_gate_hits: dict[str, int] = {}
         self._age_hits: dict[str, int] = {}
         self._ok_hits: dict[str, int] = {}
         self._banned: set[str] = set()
@@ -557,6 +558,16 @@ class WireGuardPool:
                         banned_msg = f"WG cách ly cả phiên: {tunnel.name} (dính age_gate {self._age_hits[cp]} lần / 0 OK)"
                 if gate_hit:
                     self._gate_hits[cp] = self._gate_hits.get(cp, 0) + 1
+                    self._total_gate_hits[cp] = self._total_gate_hits.get(cp, 0) + 1
+                    if (
+                        not banned_msg
+                        and self._total_gate_hits[cp] >= 3
+                        and self._ok_hits.get(cp, 0) == 0
+                        and len(self.files) - len(self._banned) > self.max_tunnels
+                    ):
+                        self._banned.add(cp)
+                        self._poisoned.add(cp)
+                        banned_msg = f"WG cách ly cả phiên: {tunnel.name} (dính chặn/gate {self._total_gate_hits[cp]} lần / 0 OK)"
                 elif reusable:
                     self._gate_hits[cp] = 0
                 if not reusable:

@@ -23,6 +23,7 @@ from config import (
     append_shopmailmmo_accounts,
     load_all_gmail_entries,
     load_config,
+    prune_expired_rentals,
     read_gmail94_accounts,
     read_otpgmail_accounts,
     read_redeemed,
@@ -471,11 +472,26 @@ class App:
         self.lbl_gmail_count.pack(side="left")
         ttk.Button(g_bar, text="Tải lại", width=6, command=lambda: self._load_gmail_list(preserve_selection=True)).pack(side="right")
         ttk.Button(g_bar, text="Bỏ", width=4, command=self._unselect_all_gmails).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="OtpGmail", width=8, command=lambda: self._select_only_source("otpgmail")).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="Gmail94", width=7, command=lambda: self._select_only_source("gmail94")).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="ShopMMO", width=8, command=lambda: self._select_only_source("shopmailmmo")).pack(side="right", padx=(0, 3))
+        ttk.Button(g_bar, text="OtpGmail", width=9, command=lambda: self._select_only_source("otpgmail")).pack(side="right", padx=(0, 3))
+        ttk.Button(g_bar, text="Gmail94", width=8, command=lambda: self._select_only_source("gmail94")).pack(side="right", padx=(0, 3))
+        ttk.Button(g_bar, text="ShopMMO", width=9, command=lambda: self._select_only_source("shopmailmmo")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Thật", width=5, command=lambda: self._select_only_source("direct")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Tất cả", width=6, command=self._select_all_gmails).pack(side="right", padx=(0, 3))
+
+        self.var_gmail_from = tk.StringVar(value="1")
+        self.var_gmail_to = tk.StringVar(value="")
+        g_range_bar = ttk.Frame(gmail_frame)
+        g_range_bar.pack(fill="x", pady=(0, 4))
+        ttk.Label(g_range_bar, text="Từ dòng:").pack(side="left")
+        ent_g_from = ttk.Entry(g_range_bar, textvariable=self.var_gmail_from, width=5)
+        ent_g_from.pack(side="left", padx=(4, 6))
+        ttk.Label(g_range_bar, text="đến:").pack(side="left")
+        ent_g_to = ttk.Entry(g_range_bar, textvariable=self.var_gmail_to, width=5)
+        ent_g_to.pack(side="left", padx=(4, 6))
+        ttk.Button(g_range_bar, text="Chọn khoảng", width=11, command=self._select_gmail_range).pack(side="left", padx=(0, 4))
+        ttk.Button(g_range_bar, text="Bỏ khoảng", width=10, command=self._unselect_gmail_range).pack(side="left")
+        ent_g_from.bind("<Return>", lambda _e: self._select_gmail_range())
+        ent_g_to.bind("<Return>", lambda _e: self._select_gmail_range())
 
         g_body = ttk.Frame(gmail_frame)
         g_body.pack(fill="both", expand=True)
@@ -597,7 +613,7 @@ class App:
         cfg.accounts = max(1, self._int(self.var_accounts.get(), 1))
         cfg.loop_gmails = bool(self.var_loop_gmails.get())
         cfg.loop_cooldown_seconds = max(0, self._int(self.var_loop_cooldown.get(), 30))
-        cfg.workers = max(1, min(self._int(self.var_workers.get(), 1), 20))
+        cfg.workers = max(1, min(self._int(self.var_workers.get(), 1), 40))
         cfg.headless = bool(self.var_headless.get())
         cfg.block_media = bool(self.var_block_media.get())
         cfg.export_noise = bool(self.var_export_noise.get())
@@ -728,6 +744,11 @@ class App:
             used_file=self.cfg.used_file,
             redeemed_file=self.cfg.redeemed_file,
         )
+        pruned = prune_expired_rentals(tmp_cfg)
+        pruned_total = sum(pruned.values())
+        if pruned_total > 0:
+            parts = [f"{v} {k}" for k, v in pruned.items() if v > 0]
+            self._log(f"[TỰ DỌN 24H] Đã xóa {pruned_total} mail thuê quá 24h ({', '.join(parts)}) -> *_expired.txt")
         entries = load_all_gmail_entries(tmp_cfg)
         used = read_used(tmp_cfg)
         redeemed = read_redeemed(tmp_cfg)
@@ -816,6 +837,44 @@ class App:
         for _, var in self.gmail_vars:
             var.set(False)
         self._update_gmail_count(sync_accounts=False)
+
+    def _parse_gmail_range(self) -> tuple[int, int] | None:
+        total = len(self.gmail_vars)
+        if total == 0:
+            return None
+        raw_from = (self.var_gmail_from.get() or "").strip()
+        raw_to = (self.var_gmail_to.get() or "").strip()
+        start = self._int(raw_from, 1) if raw_from else 1
+        end = self._int(raw_to, total) if raw_to else total
+        if start > end:
+            start, end = end, start
+        start = max(1, min(start, total))
+        end = max(1, min(end, total))
+        self.var_gmail_from.set(str(start))
+        self.var_gmail_to.set(str(end))
+        return start, end
+
+    def _select_gmail_range(self) -> None:
+        rng = self._parse_gmail_range()
+        if rng is None:
+            return
+        start, end = rng
+        total = len(self.gmail_vars)
+        for idx, (_email, var) in enumerate(self.gmail_vars, start=1):
+            var.set(start <= idx <= end)
+        if total > 0:
+            self.gmail_canvas.yview_moveto(max(0.0, (start - 1) / total))
+        self._update_gmail_count(sync_accounts=True)
+
+    def _unselect_gmail_range(self) -> None:
+        rng = self._parse_gmail_range()
+        if rng is None:
+            return
+        start, end = rng
+        for idx, (_email, var) in enumerate(self.gmail_vars, start=1):
+            if start <= idx <= end:
+                var.set(False)
+        self._update_gmail_count(sync_accounts=True)
 
     # ------------------------------------------------------------ otp mode
     def _on_og_auto_refill_toggle(self) -> None:
@@ -1688,8 +1747,8 @@ class App:
         self._set_otpgmail_buttons("disabled")
         self.btn_g94_check.configure(state="disabled")
         self.btn_g94_rent.configure(state="disabled")
-        self.btn_dv_check.configure(state="disabled")
-        self.btn_dv_buy.configure(state="disabled")
+        self.btn_smm_check.configure(state="disabled")
+        self.btn_smm_rent.configure(state="disabled")
         self.lbl_status.configure(text="Đang chạy...", foreground="#0f766e")
         self.lbl_session_ok.configure(text=f"Thành công phiên: 0/{int(cfg.accounts)} | Lỗi: 0", foreground="#0f766e")
         self._log("=" * 70)
@@ -1808,18 +1867,27 @@ class App:
         self.root.destroy()
 
     # ------------------------------------------------------------ log
+    @staticmethod
+    def _stamp_log(message: str) -> str:
+        msg = str(message or "")
+        if len(msg) >= 11 and msg[0] == "[" and msg[9] == "]" and msg[3] == ":" and msg[6] == ":":
+            return msg
+        return f"[{time.strftime('%H:%M:%S')}] {msg}"
+
     def _log_threadsafe(self, message: str) -> None:
-        self.log_queue.put(message)
+        stamped = self._stamp_log(message)
+        self.log_queue.put(stamped)
         if self.log_file:
             with self.log_lock:
                 try:
                     with open(self.log_file, "a", encoding="utf-8") as fh:
-                        fh.write(message + "\n")
+                        fh.write(stamped + "\n")
                 except Exception:
                     pass
 
     def _log(self, message: str) -> None:
-        self.txt_log.insert("end", message + "\n")
+        stamped = self._stamp_log(message)
+        self.txt_log.insert("end", stamped + "\n")
         self.txt_log.see("end")
 
     def _refresh_session_stats(self) -> None:

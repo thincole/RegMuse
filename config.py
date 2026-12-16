@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass, field, asdict
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -265,10 +266,13 @@ def append_shopmailmmo_accounts(path: str, orders: list) -> int:
                     existing[acc.email] = acc.to_line()
                     order.append(acc.email)
     added = 0
+    now_ts = int(time.time())
     for acc in orders:
         addr = acc.email.strip().lower()
         if not addr:
             continue
+        if int(getattr(acc, "created_at", 0) or 0) <= 0:
+            acc.created_at = now_ts
         if addr not in existing:
             order.append(addr)
             added += 1
@@ -348,10 +352,13 @@ def append_otpgmail_accounts(path: str, accounts: list, replace_batch: bool = Fa
                     existing[acc.email] = acc.to_line()
                     order.append(acc.email)
     added = 0
+    now_ts = int(time.time())
     for acc in accounts:
         addr = acc.email.strip().lower()
         if not addr:
             continue
+        if int(getattr(acc, "expires_at", 0) or 0) <= 0:
+            acc.expires_at = now_ts + 86400
         if addr not in existing:
             order.append(addr)
             added += 1
@@ -427,10 +434,13 @@ def append_gmail94_accounts(path: str, orders: list) -> int:
                     existing[acc.email] = acc.to_line()
                     order.append(acc.email)
     added = 0
+    now_ts = int(time.time())
     for acc in orders:
         addr = acc.email.strip().lower()
         if not addr:
             continue
+        if int(getattr(acc, "created_at", 0) or 0) <= 0:
+            acc.created_at = now_ts
         if addr not in existing:
             order.append(addr)
             added += 1
@@ -488,14 +498,103 @@ def write_email_list(path: str, emails: list[str]) -> None:
             fh.write(email + "\n")
 
 
+def prune_expired_rentals(cfg: Config, max_age_sec: int = 86400) -> dict[str, int]:
+    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 24h."""
+    from gmail94 import parse_gmail94_line
+    from otpgmail import parse_otpgmail_line
+    from shopmailmmo import parse_shopmailmmo_line
+
+    now_ts = int(time.time())
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    removed = {"otpgmail": 0, "gmail94": 0, "shopmailmmo": 0}
+
+    def _prune_file(src_rel: str, dead_rel: str, parser, is_expired, stamp_missing, key: str) -> None:
+        src_path = cfg.abs(src_rel)
+        if not src_path or not os.path.isfile(src_path):
+            return
+        keep_lines: list[str] = []
+        expired_lines: list[str] = []
+        changed = False
+        try:
+            with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+                raw_lines = [ln.strip() for ln in fh if ln.strip()]
+        except Exception:
+            return
+        for line in raw_lines:
+            acc = parser(line)
+            if acc is None:
+                keep_lines.append(line)
+                continue
+            if is_expired(acc):
+                expired_lines.append(line)
+                changed = True
+            else:
+                new_line = stamp_missing(acc, line)
+                if new_line != line:
+                    changed = True
+                keep_lines.append(new_line)
+        if not changed:
+            return
+        try:
+            with open(src_path, "w", encoding="utf-8") as fh:
+                for ln in keep_lines:
+                    fh.write(ln + "\n")
+        except Exception:
+            return
+        if expired_lines:
+            removed[key] = len(expired_lines)
+            dead_path = cfg.abs(dead_rel)
+            try:
+                with open(dead_path, "a", encoding="utf-8") as fh:
+                    for ln in expired_lines:
+                        fh.write(f"{ln} # {stamp} | auto_expired_24h\n")
+            except Exception:
+                pass
+
+    _prune_file(
+        cfg.otpgmail_gmail_file,
+        "otpgmail_expired.txt",
+        parse_otpgmail_line,
+        lambda a: int(getattr(a, "expires_at", 0) or 0) > 0 and now_ts >= int(a.expires_at),
+        lambda a, ln: (setattr(a, "expires_at", now_ts + max_age_sec) or a.to_line())
+        if int(getattr(a, "expires_at", 0) or 0) <= 0
+        else ln,
+        "otpgmail",
+    )
+    _prune_file(
+        cfg.gmail94_gmail_file,
+        "gmail94_expired.txt",
+        parse_gmail94_line,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
+        if int(getattr(a, "created_at", 0) or 0) <= 0
+        else ln,
+        "gmail94",
+    )
+    _prune_file(
+        cfg.shopmailmmo_gmail_file,
+        "shopmailmmo_expired.txt",
+        parse_shopmailmmo_line,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
+        if int(getattr(a, "created_at", 0) or 0) <= 0
+        else ln,
+        "shopmailmmo",
+    )
+    return removed
+
+
 def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
     """Tra ve danh sach (email, source) voi source = 'direct' | 'shopmailmmo' | 'gmail94' | 'otpgmail'.
 
+    Tu dong don sach mail thue qua han 24h truoc khi nap.
     Uu tien nhan dien: ShopMailMMO -> 'shopmailmmo'; Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'.
     """
     from gmail94 import parse_gmail94_line
     from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
+
+    prune_expired_rentals(cfg)
 
     shopmailmmo_map = read_shopmailmmo_accounts(cfg)
     gmail94_map = read_gmail94_accounts(cfg)
