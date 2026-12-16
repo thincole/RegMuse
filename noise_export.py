@@ -205,7 +205,7 @@ def warmup_noise_vm(
 def import_account_to_hub(
     record: dict[str, Any],
     hub_url: str = "https://hub.aptm.io.vn",
-    api_key: str = "m2a_museai_video_studio_2026",
+    api_key: str = "ThinAPTM",
     enabled: bool = True,
     tries: int = 2,
     timeout: float = 15.0,
@@ -264,6 +264,7 @@ def import_account_to_hub(
     if key:
         headers["Authorization"] = f"Bearer {key}"
         headers["X-Hub-Key"] = key
+        headers["X-Admin-Key"] = key
 
     url = f"{base}/api/hub/import"
     last_err = "unknown"

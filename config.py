@@ -10,9 +10,6 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 DEFAULTS = {
     "gmail_file": "gmail.txt",
-    "dongvan_gmail_file": "hotmail_dongvan.txt",
-    "dongvan_api_key": "",
-    "dongvan_account_type": 5,
     "otpgmail_gmail_file": "gmail_otpgmail.txt",
     "otpgmail_api_key": "",
     "otpgmail_api_base": "https://otpgmail.net",
@@ -30,6 +27,13 @@ DEFAULTS = {
     "gmail94_auto_refill": False,
     "gmail94_refill_qty": 5,
     "gmail94_refill_max": 200,
+    "shopmailmmo_gmail_file": "gmail_shopmailmmo.txt",
+    "shopmailmmo_api_key": "",
+    "shopmailmmo_api_base": "https://api.shopmailmmo.com/api/v2/public",
+    "shopmailmmo_service": "otp_gmail_museai",
+    "shopmailmmo_auto_refill": False,
+    "shopmailmmo_refill_qty": 5,
+    "shopmailmmo_refill_max": 200,
     "accounts": 1,
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
@@ -42,7 +46,7 @@ DEFAULTS = {
     "noise_cookies_txt": "muse_noise_cookies.txt",
     "hub_auto_import": True,
     "hub_url": "https://hub.aptm.io.vn",
-    "hub_api_key": "m2a_museai_video_studio_2026",
+    "hub_api_key": "ThinAPTM",
     "proxy": "",
     "vpn_enabled": False,
     "vpn_dir": "ovpn",
@@ -87,9 +91,6 @@ DEFAULTS = {
 @dataclass
 class Config:
     gmail_file: str = DEFAULTS["gmail_file"]
-    dongvan_gmail_file: str = DEFAULTS["dongvan_gmail_file"]
-    dongvan_api_key: str = ""
-    dongvan_account_type: int = 5
     otpgmail_gmail_file: str = DEFAULTS["otpgmail_gmail_file"]
     otpgmail_api_key: str = ""
     otpgmail_api_base: str = DEFAULTS["otpgmail_api_base"]
@@ -107,6 +108,13 @@ class Config:
     gmail94_auto_refill: bool = False
     gmail94_refill_qty: int = 5
     gmail94_refill_max: int = 200
+    shopmailmmo_gmail_file: str = DEFAULTS["shopmailmmo_gmail_file"]
+    shopmailmmo_api_key: str = ""
+    shopmailmmo_api_base: str = DEFAULTS["shopmailmmo_api_base"]
+    shopmailmmo_service: str = DEFAULTS["shopmailmmo_service"]
+    shopmailmmo_auto_refill: bool = False
+    shopmailmmo_refill_qty: int = 5
+    shopmailmmo_refill_max: int = 200
     accounts: int = 1
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
@@ -225,26 +233,26 @@ def read_gmails(cfg: Config) -> list[str]:
     return _read_email_file(cfg.abs(cfg.gmail_file))
 
 
-def read_dongvan_accounts(cfg: Config) -> dict[str, "DongVanAccount"]:
-    """Doc tat ca tai khoan DongVanFB (email|pass|refresh_token|client_id) tu hotmail_dongvan.txt va gmail.txt."""
-    from dongvan import parse_dongvan_line
+def read_shopmailmmo_accounts(cfg: Config) -> dict[str, "ShopMailMMOOrder"]:
+    """Doc tat ca tai khoan thue tu ShopMailMMO.com trong gmail_shopmailmmo.txt va gmail.txt."""
+    from shopmailmmo import parse_shopmailmmo_line
 
-    out: dict[str, "DongVanAccount"] = {}
-    for rel in (cfg.dongvan_gmail_file, cfg.gmail_file):
+    out: dict[str, "ShopMailMMOOrder"] = {}
+    for rel in (cfg.shopmailmmo_gmail_file, cfg.gmail_file):
         path = cfg.abs(rel)
         if not path or not os.path.isfile(path):
             continue
         with open(path, "r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
-                acc = parse_dongvan_line(line)
+                acc = parse_shopmailmmo_line(line)
                 if acc is not None:
                     out[acc.email] = acc
     return out
 
 
-def append_dongvan_accounts(path: str, accounts: list) -> int:
-    """Them tai khoan DongVanFB (email|pass|rt|cid) vao file, tranh trung lap."""
-    from dongvan import parse_dongvan_line
+def append_shopmailmmo_accounts(path: str, orders: list) -> int:
+    """Luu danh sach don ShopMailMMO.com vao gmail_shopmailmmo.txt (tranh trung lap)."""
+    from shopmailmmo import parse_shopmailmmo_line
 
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     existing: dict[str, str] = {}
@@ -252,12 +260,12 @@ def append_dongvan_accounts(path: str, accounts: list) -> int:
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8", errors="ignore") as fh:
             for line in fh:
-                acc = parse_dongvan_line(line)
+                acc = parse_shopmailmmo_line(line)
                 if acc is not None and acc.email not in existing:
                     existing[acc.email] = acc.to_line()
                     order.append(acc.email)
     added = 0
-    for acc in accounts:
+    for acc in orders:
         addr = acc.email.strip().lower()
         if not addr:
             continue
@@ -269,6 +277,39 @@ def append_dongvan_accounts(path: str, accounts: list) -> int:
         for addr in order:
             fh.write(existing[addr] + "\n")
     return added
+
+
+def archive_dead_shopmailmmo(cfg: Config, email: str, reason: str = "") -> bool:
+    """Chuyen 1 don ShopMailMMO het han/huy/du 5 acc ra khoi gmail_shopmailmmo.txt sang shopmailmmo_expired.txt."""
+    from shopmailmmo import parse_shopmailmmo_line
+
+    target = (email or "").strip().lower()
+    src_path = cfg.abs(cfg.shopmailmmo_gmail_file)
+    if not target or not src_path or not os.path.isfile(src_path):
+        return False
+    keep_lines: list[str] = []
+    removed_line = ""
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            acc = parse_shopmailmmo_line(line)
+            if acc is not None and acc.email == target:
+                removed_line = line
+            else:
+                keep_lines.append(line)
+    if not removed_line:
+        return False
+    with open(src_path, "w", encoding="utf-8") as fh:
+        for ln in keep_lines:
+            fh.write(ln + "\n")
+    dead_path = cfg.abs("shopmailmmo_expired.txt")
+    import time as _time
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(dead_path, "a", encoding="utf-8") as fh:
+        fh.write(f"{removed_line} # {stamp} | {reason}\n")
+    return True
 
 
 def read_otpgmail_accounts(cfg: Config) -> dict[str, "OtpGmailBatchMail"]:
@@ -433,39 +474,6 @@ def archive_dead_gmail94(cfg: Config, email: str, reason: str = "") -> bool:
     return True
 
 
-def archive_dead_dongvan(cfg: Config, email: str, reason: str = "") -> bool:
-    """Chuyen 1 Hotmail/Outlook bi checkpoint/2FA ra khoi hotmail_dongvan.txt sang hotmail_checkpoint.txt."""
-    from dongvan import parse_dongvan_line
-
-    target = (email or "").strip().lower()
-    src_path = cfg.abs(cfg.dongvan_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
-        return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_dongvan_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("hotmail_checkpoint.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
-
-
 def write_email_list(path: str, emails: list[str]) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     seen: set[str] = set()
@@ -481,16 +489,17 @@ def write_email_list(path: str, emails: list[str]) -> None:
 
 
 def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
-    """Tra ve danh sach (email, source) voi source = 'direct' | 'dongvan' | 'otpgmail' | 'gmail94'.
+    """Tra ve danh sach (email, source) voi source = 'direct' | 'shopmailmmo' | 'gmail94' | 'otpgmail'.
 
-    Neu 1 email co don Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'; DongVanFB -> 'dongvan'.
+    Uu tien nhan dien: ShopMailMMO -> 'shopmailmmo'; Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'.
     """
     from gmail94 import parse_gmail94_line
     from otpgmail import parse_otpgmail_line
+    from shopmailmmo import parse_shopmailmmo_line
 
+    shopmailmmo_map = read_shopmailmmo_accounts(cfg)
     gmail94_map = read_gmail94_accounts(cfg)
     otpgmail_map = read_otpgmail_accounts(cfg)
-    dongvan_map = read_dongvan_accounts(cfg)
     tagged_in_main: dict[str, str] = {}
     main_order: list[str] = []
     main_path = cfg.abs(cfg.gmail_file)
@@ -499,6 +508,13 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
             for line in fh:
                 raw = line.strip().strip(";,")
                 if not raw or raw.startswith("#"):
+                    continue
+                smm_acc = parse_shopmailmmo_line(raw)
+                if smm_acc is not None and "|shopmailmmo|" in raw.lower():
+                    addr = smm_acc.email
+                    if addr not in tagged_in_main:
+                        main_order.append(addr)
+                    tagged_in_main[addr] = "shopmailmmo"
                     continue
                 g94_acc = parse_gmail94_line(raw)
                 if g94_acc is not None:
@@ -520,8 +536,8 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
                     continue
                 if addr not in tagged_in_main:
                     main_order.append(addr)
-                if len(parts) >= 4 and parts[2] and parts[3]:
-                    tagged_in_main[addr] = "dongvan"
+                if len(parts) >= 2 and parts[1].lower() == "shopmailmmo":
+                    tagged_in_main[addr] = "shopmailmmo"
                 elif len(parts) >= 2 and parts[1].lower() in ("otpgmail", "otpgmail_batch"):
                     tagged_in_main[addr] = "otpgmail"
                 elif len(parts) >= 2 and parts[1].lower() == "gmail94":
@@ -535,15 +551,20 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
         if addr in seen:
             continue
         seen.add(addr)
-        if addr in gmail94_map or tagged_in_main.get(addr) == "gmail94":
+        if addr in shopmailmmo_map or tagged_in_main.get(addr) == "shopmailmmo":
+            src = "shopmailmmo"
+        elif addr in gmail94_map or tagged_in_main.get(addr) == "gmail94":
             src = "gmail94"
         elif addr in otpgmail_map or tagged_in_main.get(addr) == "otpgmail":
             src = "otpgmail"
-        elif addr in dongvan_map or tagged_in_main.get(addr) == "dongvan":
-            src = "dongvan"
         else:
             src = "direct"
         entries.append((addr, src))
+    for addr in shopmailmmo_map:
+        if addr in seen:
+            continue
+        seen.add(addr)
+        entries.append((addr, "shopmailmmo"))
     for addr in gmail94_map:
         if addr in seen:
             continue
@@ -554,11 +575,6 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
             continue
         seen.add(addr)
         entries.append((addr, "otpgmail"))
-    for addr in dongvan_map:
-        if addr in seen:
-            continue
-        seen.add(addr)
-        entries.append((addr, "dongvan"))
     return entries
 
 

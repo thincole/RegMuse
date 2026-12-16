@@ -67,6 +67,7 @@ PROTECTED_FILE_PATTERNS = (
     "hotmail*.txt",
     "otpgmail_expired.txt",
     "gmail94_expired.txt",
+    "shopmailmmo_expired.txt",
     "da_quy_doi.txt",
     "acc_da_tao.txt",
     "ket_qua.csv",

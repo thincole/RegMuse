@@ -5,10 +5,11 @@ import argparse
 import sys
 import threading
 
-from config import append_dongvan_accounts, append_otpgmail_accounts, load_config, save_config
-from dongvan import DongVanClient
+from config import append_gmail94_accounts, append_otpgmail_accounts, append_shopmailmmo_accounts, load_config, save_config
+from gmail94 import Gmail94Client
 from otpgmail import OtpGmailClient
 from runner import Runner
+from shopmailmmo import ShopMailMMOClient
 
 
 def main() -> int:
@@ -22,7 +23,7 @@ def main() -> int:
     parser.add_argument("--no-sheet", action="store_true", help="khong ghi Google Sheet")
     parser.add_argument("--gmail-file", default="", help="file danh sach gmail")
     parser.add_argument("--gmail", default="", help="chi chay cac gmail nay (cach nhau bang dau phay)")
-    parser.add_argument("--otp-mode", choices=["auto", "otpgmail", "dongvan", "direct"], default="", help="cach doc OTP: auto (tu dong theo loai), otpgmail, dongvan, hoac direct")
+    parser.add_argument("--otp-mode", choices=["auto", "shopmailmmo", "gmail94", "otpgmail", "direct"], default="", help="cach doc OTP: auto, shopmailmmo, gmail94, otpgmail, hoac direct")
     parser.add_argument("--otpgmail-key", default="", help="API key OtpGmail.net (Bearer og_...)")
     parser.add_argument("--otpgmail-base", default="", help="Base URL OtpGmail.net (mac dinh https://otpgmail.net)")
     parser.add_argument("--otpgmail-batch", default="", help="ID lo OtpGmail (hoac 'latest' de tu tai lo moi nhat) roi chay luon")
@@ -33,9 +34,10 @@ def main() -> int:
     parser.add_argument("--otpgmail-auto-refill", action="store_true", help="tu thue bu mail OtpGmail khi pool het cho toi khi du --accounts")
     parser.add_argument("--otpgmail-refill-qty", type=int, default=0, help="so mail thue bu moi lan (mac dinh 1)")
     parser.add_argument("--otpgmail-refill-max", type=int, default=-1, help="tran toi da so mail tu thue bu (0 = khong gioi han)")
-    parser.add_argument("--dongvan-key", default="", help="API key DongVanFB")
-    parser.add_argument("--dongvan-type", type=int, default=0, help="account_type DongVanFB (vd 5=Hotmail Graph, 6=Outlook Graph)")
-    parser.add_argument("--buy-dongvan", type=int, default=0, help="mua N mail tu DongVanFB roi chay luon")
+    parser.add_argument("--gmail94-key", default="", help="API key Gmail94")
+    parser.add_argument("--rent-gmail94", type=int, default=0, help="thue N mail tu Gmail94 roi chay luon")
+    parser.add_argument("--shopmailmmo-key", default="", help="API key ShopMailMMO")
+    parser.add_argument("--rent-shopmailmmo", type=int, default=0, help="thue N mail tu ShopMailMMO roi chay luon")
     parser.add_argument("--proxy", default="", help="proxy cho luong dau tien")
     parser.add_argument("--code", default="", help="ma gioi thieu can quy doi")
     parser.add_argument("--auto-invite", action="store_true", help="tu lay ma moi cua dong phia tren tren Sheet/CSV")
@@ -93,10 +95,10 @@ def main() -> int:
         cfg.otpgmail_refill_qty = args.otpgmail_refill_qty
     if args.otpgmail_refill_max >= 0:
         cfg.otpgmail_refill_max = args.otpgmail_refill_max
-    if args.dongvan_key:
-        cfg.dongvan_api_key = args.dongvan_key.strip()
-    if args.dongvan_type > 0:
-        cfg.dongvan_account_type = args.dongvan_type
+    if args.gmail94_key:
+        cfg.gmail94_api_key = args.gmail94_key.strip()
+    if args.shopmailmmo_key:
+        cfg.shopmailmmo_api_key = args.shopmailmmo_key.strip()
     if args.proxy:
         cfg.proxy = args.proxy
     if args.code:
@@ -174,15 +176,20 @@ def main() -> int:
         selected_emails = [m.email for m in mails]
         if not args.accounts:
             cfg.accounts = len(selected_emails)
-    if args.buy_dongvan > 0:
-        cli = DongVanClient(cfg.dongvan_api_key)
-        bought, meta = cli.buy(account_type=cfg.dongvan_account_type, quantity=args.buy_dongvan)
-        append_dongvan_accounts(cfg.abs(cfg.dongvan_gmail_file), bought)
-        print(
-            f"[DONGVAN] Da mua {len(bought)} mail (don {meta['order_code']}, ton du {meta['balance']:,}d)",
-            flush=True,
-        )
-        selected_emails = [a.email for a in bought]
+    if args.rent_gmail94 > 0:
+        g94_cli = Gmail94Client(cfg.gmail94_api_key, base=cfg.gmail94_api_base)
+        orders, _meta = g94_cli.create_orders(service=cfg.gmail94_service or "museai", quantity=args.rent_gmail94)
+        append_gmail94_accounts(cfg.abs(cfg.gmail94_gmail_file), orders)
+        print(f"[GMAIL94] Da thue {len(orders)}/{args.rent_gmail94} mail", flush=True)
+        selected_emails = [o.email for o in orders]
+        if not args.accounts:
+            cfg.accounts = len(selected_emails)
+    if args.rent_shopmailmmo > 0:
+        smm_cli = ShopMailMMOClient(cfg.shopmailmmo_api_key, base=cfg.shopmailmmo_api_base)
+        orders, meta = smm_cli.create_orders(service=cfg.shopmailmmo_service or "otp_gmail_museai", quantity=args.rent_shopmailmmo)
+        append_shopmailmmo_accounts(cfg.abs(cfg.shopmailmmo_gmail_file), orders)
+        print(f"[SHOPMAILMMO] Da thue {len(orders)}/{args.rent_shopmailmmo} mail (tong {meta['total_vnd']:,}d)", flush=True)
+        selected_emails = [o.email for o in orders]
         if not args.accounts:
             cfg.accounts = len(selected_emails)
     if args.gmail.strip():

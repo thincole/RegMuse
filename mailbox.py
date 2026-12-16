@@ -1,4 +1,4 @@
-"""Doc hop thu OTP: ho tro aptm.io.vn (truc tiep/forward), DongVanFB OAuth2 va OtpGmail Batch."""
+"""Doc hop thu OTP: ho tro aptm.io.vn (truc tiep/forward), ShopMailMMO, Gmail94 va OtpGmail."""
 from __future__ import annotations
 
 import datetime
@@ -149,25 +149,26 @@ class Mailbox:
 class RoutedMailbox:
     """Dieu phoi doc OTP theo tung email:
     - @aptm.io.vn (admin hoac alias Meta) luon doc qua aptm.io.vn.
-    - OtpGmail Batch ('otpgmail') -> doc qua OtpGmail Batch API / proxyUrl.
-    - DongVanFB ('dongvan') -> doc qua Microsoft Graph / OAuth2.
+    - ShopMailMMO ('shopmailmmo') -> doc qua ShopMailMMO API v2.
+    - Gmail94 ('gmail94') -> doc qua Gmail94 API.
+    - OtpGmail ('otpgmail') -> doc qua OtpGmail API / proxyUrl.
     - Mail that ('direct') -> doc qua admin@aptm.io.vn.
     """
 
     def __init__(
         self,
         direct: Mailbox,
-        dongvan: object | None = None,
         otpgmail: object | None = None,
         gmail94: object | None = None,
+        shopmailmmo: object | None = None,
         mode: str = "auto",
         mail_domain: str = "aptm.io.vn",
         email_sources: dict[str, str] | None = None,
     ):
         self.direct = direct
-        self.dongvan = dongvan
         self.otpgmail = otpgmail
         self.gmail94 = gmail94
+        self.shopmailmmo = shopmailmmo
         self.mode = (mode or "auto").strip().lower()
         self.mail_domain = (mail_domain or "aptm.io.vn").strip().lower().lstrip("@")
         self.email_sources: dict[str, str] = {
@@ -182,14 +183,21 @@ class RoutedMailbox:
             return "direct"
         if self.mode == "direct":
             return "direct"
+        if self.mode == "shopmailmmo":
+            return "shopmailmmo"
         if self.mode == "gmail94":
             return "gmail94"
         if self.mode == "otpgmail":
             return "otpgmail"
-        if self.mode == "dongvan":
-            return "dongvan"
         # mode == 'auto'
         src = self.email_sources.get(addr, "direct")
+        if src == "shopmailmmo" or (
+            self.shopmailmmo is not None
+            and hasattr(self.shopmailmmo, "has_account")
+            and self.shopmailmmo.has_account(addr)  # type: ignore[attr-defined]
+        ):
+            if self.shopmailmmo is not None:
+                return "shopmailmmo"
         if src == "gmail94" or (
             self.gmail94 is not None
             and hasattr(self.gmail94, "has_account")
@@ -204,42 +212,35 @@ class RoutedMailbox:
         ):
             if self.otpgmail is not None:
                 return "otpgmail"
-        if src == "dongvan" or (
-            self.dongvan is not None
-            and hasattr(self.dongvan, "has_account")
-            and self.dongvan.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.dongvan is not None:
-                return "dongvan"
         return "direct"
 
     def _pick(self, address: str):
         resolved = self.resolve_mode(address)
+        if resolved == "shopmailmmo" and self.shopmailmmo is not None:
+            return self.shopmailmmo
         if resolved == "gmail94" and self.gmail94 is not None:
             return self.gmail94
         if resolved == "otpgmail" and self.otpgmail is not None:
             return self.otpgmail
-        if resolved == "dongvan" and self.dongvan is not None:
-            return self.dongvan
         return self.direct
 
     def reset_session(self) -> None:
         self.direct.reset_session()
+        if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "reset_session"):
+            self.shopmailmmo.reset_session()  # type: ignore[attr-defined]
         if self.gmail94 is not None and hasattr(self.gmail94, "reset_session"):
             self.gmail94.reset_session()  # type: ignore[attr-defined]
         if self.otpgmail is not None and hasattr(self.otpgmail, "reset_session"):
             self.otpgmail.reset_session()  # type: ignore[attr-defined]
-        if self.dongvan is not None and hasattr(self.dongvan, "reset_session"):
-            self.dongvan.reset_session()  # type: ignore[attr-defined]
 
     def set_abort_event(self, ev: threading.Event | None) -> None:
         self.direct.set_abort_event(ev)
+        if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "set_abort_event"):
+            self.shopmailmmo.set_abort_event(ev)  # type: ignore[attr-defined]
         if self.gmail94 is not None and hasattr(self.gmail94, "set_abort_event"):
             self.gmail94.set_abort_event(ev)  # type: ignore[attr-defined]
         if self.otpgmail is not None and hasattr(self.otpgmail, "set_abort_event"):
             self.otpgmail.set_abort_event(ev)  # type: ignore[attr-defined]
-        if self.dongvan is not None and hasattr(self.dongvan, "set_abort_event"):
-            self.dongvan.set_abort_event(ev)  # type: ignore[attr-defined]
 
     def close(self) -> None:
         pass

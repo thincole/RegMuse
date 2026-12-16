@@ -18,23 +18,24 @@ from config import (
     BASE_DIR,
     CONFIG_PATH,
     Config,
-    append_dongvan_accounts,
     append_gmail94_accounts,
     append_otpgmail_accounts,
+    append_shopmailmmo_accounts,
     load_all_gmail_entries,
     load_config,
     read_gmail94_accounts,
     read_otpgmail_accounts,
     read_redeemed,
+    read_shopmailmmo_accounts,
     read_used,
     save_config,
 )
-from dongvan import DongVanClient, DongVanError, DongVanFatalError
 from gmail94 import Gmail94Client, Gmail94Error, Gmail94FatalError
 from noise_export import export_existing_states
 from otpgmail import OtpGmailClient, OtpGmailError, OtpGmailFatalError
 from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
+from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
 from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files
 
@@ -143,6 +144,7 @@ class App:
         self.var_sheet_on = tk.BooleanVar(value=True)
         self.var_hub_auto_import = tk.BooleanVar(value=True)
         self.var_hub_url = tk.StringVar(value="https://hub.aptm.io.vn")
+        self.var_hub_key = tk.StringVar(value="ThinAPTM")
 
         self._entry_row(right, 0, "ID sheet:", self.var_sheet_id, width=34)
         self._entry_row(right, 1, "Tên sheet:", self.var_sheet_name, width=34)
@@ -163,7 +165,9 @@ class App:
             text="Tự import cookie lên Hub",
             variable=self.var_hub_auto_import,
         ).pack(side="left")
-        ttk.Entry(hub_row, textvariable=self.var_hub_url, width=22).pack(side="left", fill="x", expand=True, padx=(8, 4))
+        ttk.Entry(hub_row, textvariable=self.var_hub_url, width=18).pack(side="left", fill="x", expand=True, padx=(8, 4))
+        ttk.Label(hub_row, text="Key:").pack(side="left", padx=(2, 2))
+        ttk.Entry(hub_row, textvariable=self.var_hub_key, width=10, show="*").pack(side="left", padx=(0, 4))
         self.btn_hub_test = ttk.Button(hub_row, text="Test Hub", width=8, command=self._test_hub)
         self.btn_hub_test.pack(side="right")
         right.columnconfigure(1, weight=1)
@@ -174,10 +178,6 @@ class App:
         mail = ttk.LabelFrame(mid, text=" Mail OTP & Cách đọc Gmail ", padding=10)
         mail.pack(side="left", fill="both", expand=True)
         self.var_otp_mode = tk.StringVar(value="auto")
-        self.var_dv_key = tk.StringVar()
-        self.var_dv_show = tk.BooleanVar(value=False)
-        self.var_dv_type = tk.StringVar(value="5 - Hotmail TRUSTED [GRAPH API] (350đ)")
-        self.var_dv_qty = tk.StringVar(value="5")
         self.var_og_key = tk.StringVar()
         self.var_og_show = tk.BooleanVar(value=False)
         self.var_og_domain = tk.StringVar(value="gmail.com")
@@ -186,12 +186,15 @@ class App:
         self.var_og_auto_refill = tk.BooleanVar(value=False)
         self.var_og_refill_qty = tk.StringVar(value="1")
         self.var_og_refill_max = tk.StringVar(value="20")
-        self.var_og_batch = tk.StringVar()
         self._og_mta_offers: list[dict] = []
         self.var_g94_key = tk.StringVar()
         self.var_g94_show = tk.BooleanVar(value=False)
         self.var_g94_qty = tk.StringVar(value="5")
         self.var_g94_auto_refill = tk.BooleanVar(value=False)
+        self.var_smm_key = tk.StringVar()
+        self.var_smm_show = tk.BooleanVar(value=False)
+        self.var_smm_qty = tk.StringVar(value="5")
+        self.var_smm_auto_refill = tk.BooleanVar(value=False)
         self.var_mail_api = tk.StringVar()
         self.var_mail_admin = tk.StringVar()
         self.var_mail_domain = tk.StringVar()
@@ -210,6 +213,13 @@ class App:
         ).pack(side="left", padx=(6, 5))
         ttk.Radiobutton(
             mode_row,
+            text="ShopMailMMO",
+            variable=self.var_otp_mode,
+            value="shopmailmmo",
+            command=self._on_otp_mode_change,
+        ).pack(side="left", padx=(0, 5))
+        ttk.Radiobutton(
+            mode_row,
             text="Gmail94",
             variable=self.var_otp_mode,
             value="gmail94",
@@ -220,13 +230,6 @@ class App:
             text="OtpGmail",
             variable=self.var_otp_mode,
             value="otpgmail",
-            command=self._on_otp_mode_change,
-        ).pack(side="left", padx=(0, 5))
-        ttk.Radiobutton(
-            mode_row,
-            text="DongVan",
-            variable=self.var_otp_mode,
-            value="dongvan",
             command=self._on_otp_mode_change,
         ).pack(side="left", padx=(0, 5))
         ttk.Radiobutton(
@@ -291,23 +294,8 @@ class App:
         ttk.Entry(og_refill_row, textvariable=self.var_og_refill_max, width=4).pack(side="left")
         ttk.Label(og_refill_row, text="(0=∞)", foreground="#666").pack(side="left", padx=(3, 0))
 
-        og_batch_row = ttk.Frame(mail)
-        og_batch_row.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(og_batch_row, text="Lô OtpGmail:").pack(side="left")
-        self.cmb_og_batch = ttk.Combobox(
-            og_batch_row,
-            textvariable=self.var_og_batch,
-            values=(),
-            width=24,
-        )
-        self.cmb_og_batch.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        self.btn_og_orders = ttk.Button(og_batch_row, text="Đơn mở", command=self._load_otpgmail_open_orders)
-        self.btn_og_orders.pack(side="right")
-        self.btn_og_load = ttk.Button(og_batch_row, text="Tải lô", command=self._load_otpgmail_batch)
-        self.btn_og_load.pack(side="right", padx=(0, 4))
-
         g94_row = ttk.Frame(mail)
-        g94_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=3)
+        g94_row.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(g94_row, text="Gmail94 Key:", foreground="#0369a1").pack(side="left")
         self.ent_g94_key = ttk.Entry(g94_row, textvariable=self.var_g94_key, width=14, show="*")
         self.ent_g94_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
@@ -316,7 +304,7 @@ class App:
         self.btn_g94_check.pack(side="right")
 
         g94_rent_row = ttk.Frame(mail)
-        g94_rent_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=2)
+        g94_rent_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=2)
         ttk.Label(g94_rent_row, text="MUSE.AI (500đ)", foreground="#0369a1").pack(side="left")
         ttk.Checkbutton(
             g94_rent_row,
@@ -329,45 +317,38 @@ class App:
         self.btn_g94_rent = ttk.Button(g94_rent_row, text="Thuê Gmail94", command=self._rent_gmail94)
         self.btn_g94_rent.pack(side="right")
 
-        dv_row = ttk.Frame(mail)
-        dv_row.grid(row=7, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(dv_row, text="DongVan Key:").pack(side="left")
-        self.ent_dv_key = ttk.Entry(dv_row, textvariable=self.var_dv_key, width=14, show="*")
-        self.ent_dv_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(dv_row, text="Hiện", variable=self.var_dv_show, command=self._toggle_dongvan_key).pack(side="left", padx=(0, 4))
-        self.btn_dv_check = ttk.Button(dv_row, text="Check dư", command=self._check_dongvan)
-        self.btn_dv_check.pack(side="right")
+        smm_row = ttk.Frame(mail)
+        smm_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=3)
+        ttk.Label(smm_row, text="ShopMailMMO Key:", foreground="#0f766e").pack(side="left")
+        self.ent_smm_key = ttk.Entry(smm_row, textvariable=self.var_smm_key, width=14, show="*")
+        self.ent_smm_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        ttk.Checkbutton(smm_row, text="Hiện", variable=self.var_smm_show, command=self._toggle_shopmailmmo_key).pack(side="left", padx=(0, 4))
+        self.btn_smm_check = ttk.Button(smm_row, text="Check kho/dư", command=self._check_shopmailmmo)
+        self.btn_smm_check.pack(side="right")
 
-        dv_buy_row = ttk.Frame(mail)
-        dv_buy_row.grid(row=8, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(dv_buy_row, text="Loại:").pack(side="left")
-        self.cmb_dv_type = ttk.Combobox(
-            dv_buy_row,
-            textvariable=self.var_dv_type,
-            values=(
-                "5 - Hotmail TRUSTED [GRAPH API] (350đ)",
-                "6 - Outlook TRUSTED [GRAPH API] (350đ)",
-                "60 - Outlook TRUSTED [IMAP/GRAPH] (350đ)",
-                "3 - OutLook DOMAIN TRUSTED IMAP (350đ)",
-            ),
-            width=30,
-            state="readonly",
-        )
-        self.cmb_dv_type.pack(side="left", fill="x", expand=True, padx=(4, 6))
-        ttk.Label(dv_buy_row, text="SL:").pack(side="left")
-        ttk.Entry(dv_buy_row, textvariable=self.var_dv_qty, width=4).pack(side="left", padx=(3, 6))
-        self.btn_dv_buy = ttk.Button(dv_buy_row, text="Mua Hotmail", command=self._buy_dongvan)
-        self.btn_dv_buy.pack(side="right")
+        smm_rent_row = ttk.Frame(mail)
+        smm_rent_row.grid(row=7, column=0, columnspan=3, sticky="we", pady=2)
+        ttk.Label(smm_rent_row, text="MUSE.AI (500đ)", foreground="#0f766e").pack(side="left")
+        ttk.Checkbutton(
+            smm_rent_row,
+            text="Tự thuê bù ShopMailMMO",
+            variable=self.var_smm_auto_refill,
+            command=self._on_smm_auto_refill_toggle,
+        ).pack(side="left", padx=(8, 6))
+        ttk.Label(smm_rent_row, text="SL:").pack(side="left")
+        ttk.Entry(smm_rent_row, textvariable=self.var_smm_qty, width=3).pack(side="left", padx=(3, 6))
+        self.btn_smm_rent = ttk.Button(smm_rent_row, text="Thuê ShopMMO", command=self._rent_shopmailmmo)
+        self.btn_smm_rent.pack(side="right")
 
         aptm_row = ttk.Frame(mail)
-        aptm_row.grid(row=9, column=0, columnspan=3, sticky="we", pady=3)
+        aptm_row.grid(row=8, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(aptm_row, text="API aptm:").pack(side="left")
         ttk.Entry(aptm_row, textvariable=self.var_mail_api, width=20).pack(side="left", fill="x", expand=True, padx=(4, 8))
         ttk.Label(aptm_row, text="Admin:").pack(side="left")
         ttk.Entry(aptm_row, textvariable=self.var_mail_admin, width=18).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         alias_ref = ttk.Frame(mail)
-        alias_ref.grid(row=10, column=0, columnspan=3, sticky="we", pady=3)
+        alias_ref.grid(row=9, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(alias_ref, text="Domain:").pack(side="left")
         ttk.Entry(alias_ref, textvariable=self.var_mail_domain, width=12).pack(side="left", fill="x", expand=True, padx=(4, 6))
         ttk.Label(alias_ref, text="Mã mời:").pack(side="left")
@@ -490,9 +471,9 @@ class App:
         self.lbl_gmail_count.pack(side="left")
         ttk.Button(g_bar, text="Tải lại", width=6, command=lambda: self._load_gmail_list(preserve_selection=True)).pack(side="right")
         ttk.Button(g_bar, text="Bỏ", width=4, command=self._unselect_all_gmails).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="DongVan", width=7, command=lambda: self._select_only_source("dongvan")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="OtpGmail", width=8, command=lambda: self._select_only_source("otpgmail")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Gmail94", width=7, command=lambda: self._select_only_source("gmail94")).pack(side="right", padx=(0, 3))
+        ttk.Button(g_bar, text="ShopMMO", width=8, command=lambda: self._select_only_source("shopmailmmo")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Thật", width=5, command=lambda: self._select_only_source("direct")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Tất cả", width=6, command=self._select_all_gmails).pack(side="right", padx=(0, 3))
 
@@ -560,10 +541,10 @@ class App:
         self.var_sheet_on.set(bool(cfg.sheet_enabled))
         self.var_hub_auto_import.set(bool(cfg.hub_auto_import))
         self.var_hub_url.set(cfg.hub_url or "https://hub.aptm.io.vn")
+        self.var_hub_key.set(cfg.hub_api_key or "ThinAPTM")
         mode = (cfg.gmail_otp_mode or "auto").strip().lower()
-        self.var_otp_mode.set(mode if mode in ("auto", "gmail94", "otpgmail", "dongvan", "direct") else "auto")
+        self.var_otp_mode.set(mode if mode in ("auto", "shopmailmmo", "gmail94", "otpgmail", "direct") else "auto")
         self.var_og_key.set(cfg.otpgmail_api_key or "")
-        self.var_og_batch.set(cfg.otpgmail_batch_id or "")
         dom = (cfg.otpgmail_domain or "gmail.com").strip().lower()
         self.var_og_domain.set(dom if dom in ("gmail.com", "icloud.com") else "gmail.com")
         saved_og_wh = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
@@ -573,12 +554,8 @@ class App:
         self.var_og_refill_max.set(str(max(0, int(cfg.otpgmail_refill_max if cfg.otpgmail_refill_max is not None else 20))))
         self.var_g94_key.set(cfg.gmail94_api_key or "")
         self.var_g94_auto_refill.set(bool(cfg.gmail94_auto_refill))
-        self.var_dv_key.set(cfg.dongvan_api_key or "")
-        saved_dv_type = int(cfg.dongvan_account_type or 5)
-        for opt in self.cmb_dv_type["values"]:
-            if str(opt).startswith(f"{saved_dv_type} "):
-                self.var_dv_type.set(opt)
-                break
+        self.var_smm_key.set(cfg.shopmailmmo_api_key or "")
+        self.var_smm_auto_refill.set(bool(cfg.shopmailmmo_auto_refill))
         self.var_mail_api.set(cfg.mail_api_base)
         self.var_mail_admin.set(cfg.mail_admin)
         self.var_mail_domain.set(cfg.mail_domain)
@@ -631,10 +608,10 @@ class App:
         cfg.sheet_enabled = bool(self.var_sheet_on.get())
         cfg.hub_auto_import = bool(self.var_hub_auto_import.get())
         cfg.hub_url = (self.var_hub_url.get().strip() or "https://hub.aptm.io.vn").rstrip("/")
+        cfg.hub_api_key = self.var_hub_key.get().strip() or "ThinAPTM"
         mode = self.var_otp_mode.get()
-        cfg.gmail_otp_mode = mode if mode in ("auto", "gmail94", "otpgmail", "dongvan", "direct") else "auto"
+        cfg.gmail_otp_mode = mode if mode in ("auto", "shopmailmmo", "gmail94", "otpgmail", "direct") else "auto"
         cfg.otpgmail_api_key = self.var_og_key.get().strip()
-        cfg.otpgmail_batch_id = self._selected_otpgmail_batch_id()
         cfg.otpgmail_service = "mta"
         cfg.otpgmail_domain = (self.var_og_domain.get() or "gmail.com").strip().lower()
         cfg.otpgmail_warehouse = self._selected_otpgmail_warehouse()
@@ -646,8 +623,11 @@ class App:
         cfg.gmail94_auto_refill = bool(self.var_g94_auto_refill.get())
         cfg.gmail94_refill_qty = cfg.otpgmail_refill_qty
         cfg.gmail94_refill_max = cfg.otpgmail_refill_max
-        cfg.dongvan_api_key = self.var_dv_key.get().strip()
-        cfg.dongvan_account_type = self._selected_dongvan_type_id()
+        cfg.shopmailmmo_api_key = self.var_smm_key.get().strip()
+        cfg.shopmailmmo_service = "otp_gmail_museai"
+        cfg.shopmailmmo_auto_refill = bool(self.var_smm_auto_refill.get())
+        cfg.shopmailmmo_refill_qty = cfg.otpgmail_refill_qty
+        cfg.shopmailmmo_refill_max = cfg.otpgmail_refill_max
         cfg.mail_api_base = self.var_mail_api.get().strip().rstrip("/")
         cfg.mail_admin = self.var_mail_admin.get().strip()
         cfg.mail_domain = self.var_mail_domain.get().strip().lstrip("@")
@@ -695,18 +675,18 @@ class App:
         selected_list = [email for email, var in self.gmail_vars if var.get()]
         selected = len(selected_list)
         n_real = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "direct")
+        n_smm = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "shopmailmmo")
         n_g94 = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "gmail94")
         n_og = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "otpgmail")
-        n_dv = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "dongvan")
         segs = []
         if n_real:
             segs.append(f"{n_real} thật")
+        if n_smm:
+            segs.append(f"{n_smm} SMM")
         if n_g94:
             segs.append(f"{n_g94} G94")
         if n_og:
             segs.append(f"{n_og} OG")
-        if n_dv:
-            segs.append(f"{n_dv} DV")
         detail = f" ({', '.join(segs)})" if segs else ""
         self.lbl_gmail_count.configure(
             text=f"Chọn: {selected}/{total}{detail}",
@@ -718,12 +698,12 @@ class App:
     def _toggle_gmail_source(self, email: str) -> None:
         """Hien thong tin nguon doc OTP cua email trong danh sach."""
         cur = self.gmail_sources.get(email, "direct")
-        if cur == "gmail94":
+        if cur == "shopmailmmo":
+            self._log(f"[SHOPMAILMMO] {email} đọc OTP qua API ShopMailMMO.com ({self.cfg.shopmailmmo_gmail_file}, tự động).")
+        elif cur == "gmail94":
             self._log(f"[GMAIL94] {email} đọc OTP qua API Gmail94.com ({self.cfg.gmail94_gmail_file}, tự động).")
         elif cur == "otpgmail":
-            self._log(f"[OTPGMAIL] {email} đọc OTP từ lô OtpGmail ({self.cfg.otpgmail_gmail_file}, tự động).")
-        elif cur == "dongvan":
-            self._log(f"[DONGVAN] {email} đọc OTP bằng OAuth2 từ {self.cfg.dongvan_gmail_file} (tự động).")
+            self._log(f"[OTPGMAIL] {email} đọc OTP từ OtpGmail ({self.cfg.otpgmail_gmail_file}, tự động).")
         else:
             self._log(f"[APTM] {email} đọc OTP forward qua {self.cfg.mail_admin}.")
 
@@ -742,9 +722,9 @@ class App:
 
         tmp_cfg = Config(
             gmail_file=self.var_gmail.get().strip() or "gmail.txt",
-            dongvan_gmail_file=self.cfg.dongvan_gmail_file,
             otpgmail_gmail_file=self.cfg.otpgmail_gmail_file,
             gmail94_gmail_file=self.cfg.gmail94_gmail_file,
+            shopmailmmo_gmail_file=self.cfg.shopmailmmo_gmail_file,
             used_file=self.cfg.used_file,
             redeemed_file=self.cfg.redeemed_file,
         )
@@ -754,7 +734,7 @@ class App:
         if not entries:
             ttk.Label(
                 self.gmail_inner,
-                text="Chưa có Gmail (thêm vào gmail.txt, bấm 'Tải lô' OtpGmail hoặc 'Mua Hotmail').",
+                text="Chưa có Gmail (thêm vào gmail.txt hoặc bấm Thuê ShopMMO / Gmail94 / OtpGmail).",
                 foreground="#666",
             ).pack(anchor="w", padx=4, pady=4)
             self._update_gmail_count(sync_accounts=False)
@@ -767,7 +747,7 @@ class App:
         elif saved_set and any(g in saved_set for g in gmails):
             target_set = saved_set
         elif saved_selection is not None and len(saved_selection) == 0 and (
-            self.var_og_auto_refill.get() or self.var_g94_auto_refill.get()
+            self.var_og_auto_refill.get() or self.var_g94_auto_refill.get() or self.var_smm_auto_refill.get()
         ):
             target_set = set()
         else:
@@ -795,15 +775,12 @@ class App:
             )
             cb.pack(side="left", fill="x", expand=True)
 
-            is_g94 = src == "gmail94"
-            is_dv = src == "dongvan"
-            is_og = src == "otpgmail"
-            if is_g94:
+            if src == "shopmailmmo":
+                b_txt, b_bg, b_fg, b_abg = "ShopMMO", "#ccfbf1", "#0f766e", "#99f6e4"
+            elif src == "gmail94":
                 b_txt, b_bg, b_fg, b_abg = "Gmail94", "#e0f2fe", "#0284c7", "#bae6fd"
-            elif is_og:
+            elif src == "otpgmail":
                 b_txt, b_bg, b_fg, b_abg = "OtpGmail", "#f3e8ff", "#7c3aed", "#e9d5ff"
-            elif is_dv:
-                b_txt, b_bg, b_fg, b_abg = "DongVan", "#dcfce7", "#15803d", "#bbf7d0"
             else:
                 b_txt, b_bg, b_fg, b_abg = "Thật→aptm", "#fef3c7", "#b45309", "#fde68a"
             badge = tk.Button(
@@ -845,18 +822,10 @@ class App:
         if self.var_og_auto_refill.get():
             self.var_loop_gmails.set(True)
             self.var_g94_auto_refill.set(False)
+            self.var_smm_auto_refill.set(False)
 
     def _toggle_otpgmail_key(self) -> None:
         self.ent_og_key.configure(show="" if self.var_og_show.get() else "*")
-
-    def _selected_otpgmail_batch_id(self) -> str:
-        raw = (self.var_og_batch.get() or "").strip()
-        if not raw:
-            return ""
-        head = raw.split(" - ", 1)[0].strip()
-        if "/" in head:
-            head = head.rstrip("/").rsplit("/", 1)[-1].strip()
-        return head
 
     def _selected_otpgmail_warehouse(self) -> int:
         raw = (self.var_og_warehouse.get() or "").strip()
@@ -890,8 +859,6 @@ class App:
     def _set_otpgmail_buttons(self, state: str) -> None:
         self.btn_og_check.configure(state=state)
         self.btn_og_rent.configure(state=state)
-        self.btn_og_load.configure(state=state)
-        self.btn_og_orders.configure(state=state)
 
     def _check_otpgmail_batches(self) -> None:
         if self.running:
@@ -902,7 +869,7 @@ class App:
             messagebox.showerror(APP_TITLE, "Chưa nhập OtpGmail API Key (og_...).")
             return
         self._set_otpgmail_buttons("disabled")
-        self._log("[OTPGMAIL] Đang kiểm tra số dư, kho muse.ai (mta) & lô...")
+        self._log("[OTPGMAIL] Đang kiểm tra số dư & kho muse.ai (mta)...")
 
         def _worker() -> None:
             try:
@@ -911,12 +878,8 @@ class App:
                 services = cli.list_services()
                 mta = next((s for s in services if s.code.lower() == "mta"), None)
                 mta_offers = list(mta.offers) if mta is not None else []
-                batches, total = cli.list_batches(page=1, page_size=20)
-                active_cnt = sum(1 for b in batches if b.is_active)
                 dom = cfg.otpgmail_domain or "gmail.com"
-                self._log_threadsafe(
-                    f"[OTPGMAIL] Số dư: {bal:,}đ | muse.ai (mta, {dom}) | {len(batches)}/{total} lô ({active_cnt} còn hạn)"
-                )
+                self._log_threadsafe(f"[OTPGMAIL] Số dư: {bal:,}đ | muse.ai (mta, {dom})")
                 dom_offers = [o for o in mta_offers if str(o.get("domain") or "gmail.com").lower() == dom]
                 dom_offers.sort(key=lambda o: (int(o.get("price") or 0), int(o.get("warehouse") or 0)))
                 for o in dom_offers:
@@ -925,19 +888,9 @@ class App:
                     pr = int(o.get("price") or 0)
                     self._log_threadsafe(f"  * Kho {wh}: {pr:,}đ | tồn {st:,}")
 
-                for b in batches[:6]:
-                    self._log_threadsafe(f"  - {b.label()}")
-                batch_opts = tuple(b.label() for b in batches)
-                preferred = next((b.label() for b in batches if b.id == cfg.otpgmail_batch_id), "")
-                if not preferred:
-                    preferred = next((b.label() for b in batches if b.is_active), batch_opts[0] if batch_opts else "")
-
                 def _upd() -> None:
                     self._og_mta_offers = mta_offers
                     self._refresh_og_warehouses(preferred_wh=cfg.otpgmail_warehouse)
-                    self.cmb_og_batch.configure(values=batch_opts)
-                    if preferred:
-                        self.var_og_batch.set(preferred)
                     self._on_otp_mode_change()
 
                 self.root.after(0, _upd)
@@ -1000,179 +953,6 @@ class App:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _load_otpgmail_open_orders(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpgmail_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpGmail API Key (og_...).")
-            return
-        self._set_otpgmail_buttons("disabled")
-        self._log("[OTPGMAIL] Đang tải tất cả đơn còn sống & miễn phí OTP (iCloud + Gmail)...")
-
-        def _worker() -> None:
-            try:
-                cli = OtpGmailClient(cfg.otpgmail_api_key, base=cfg.otpgmail_api_base)
-                mails = cli.list_reusable_orders(limit=100, max_pages=3)
-                if not mails:
-                    self._log_threadsafe("[OTPGMAIL] Không còn đơn lẻ nào đang sống / miễn phí OTP.")
-                    self.root.after(0, self._on_otp_mode_change)
-                    return
-                og_path = cfg.abs(cfg.otpgmail_gmail_file)
-                added = append_otpgmail_accounts(og_path, mails)
-                emails = [m.email for m in mails]
-                n_ic = sum(1 for e in emails if e.endswith("@icloud.com"))
-                n_gm = sum(1 for e in emails if e.endswith("@gmail.com"))
-                self._log_threadsafe(
-                    f"[OTPGMAIL] Đã tải {len(mails)} đơn còn sống ({n_ic} iCloud + {n_gm} Gmail, thêm mới {added} vào {cfg.otpgmail_gmail_file})"
-                )
-
-                def _apply() -> None:
-                    self._load_gmail_list(saved_selection=emails, sync_accounts=True)
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _apply)
-            except (OtpGmailFatalError, OtpGmailError, Exception) as exc:
-                self._log_threadsafe(f"[OTPGMAIL] Lỗi tải đơn mở: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _load_otpgmail_batch(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpgmail_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpGmail API Key (og_...).")
-            return
-        batch_id = self._selected_otpgmail_batch_id()
-        self._set_otpgmail_buttons("disabled")
-        self._log(
-            f"[OTPGMAIL] Đang tải lô {batch_id or '(mới nhất còn hạn)'} (/v1/batches)..."
-        )
-
-        def _worker() -> None:
-            try:
-                cli = OtpGmailClient(cfg.otpgmail_api_key, base=cfg.otpgmail_api_base)
-                target_id = batch_id
-                if not target_id:
-                    batches, _ = cli.list_batches(page=1, page_size=20)
-                    picked = next((b for b in batches if b.is_active), batches[0] if batches else None)
-                    if picked is None:
-                        raise OtpGmailError("Chưa có lô nào trong tài khoản OtpGmail.net")
-                    target_id = picked.id
-                batch, mails = cli.get_batch(target_id)
-                if not mails:
-                    raise OtpGmailError(f"Lô {target_id} chưa có email nào")
-                og_path = cfg.abs(cfg.otpgmail_gmail_file)
-                added = append_otpgmail_accounts(og_path, mails)
-                emails = [m.email for m in mails]
-                wh_txt = "iCloud (Kho 3)" if batch.warehouse == 3 else "Gmail (Kho 1)"
-                self._log_threadsafe(
-                    f"[OTPGMAIL] Đã tải lô {batch.id} ({batch.service_name or batch.service_code}, {wh_txt}, "
-                    f"{len(mails)} mail, thêm mới {added} vào {cfg.otpgmail_gmail_file})"
-                )
-
-                def _apply() -> None:
-                    self.var_og_batch.set(batch.label())
-                    cfg.otpgmail_batch_id = batch.id
-                    save_config(cfg)
-                    self._load_gmail_list(saved_selection=emails, sync_accounts=True)
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _apply)
-            except (OtpGmailFatalError, OtpGmailError, Exception) as exc:
-                self._log_threadsafe(f"[OTPGMAIL] Lỗi tải lô: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _toggle_dongvan_key(self) -> None:
-        self.ent_dv_key.configure(show="" if self.var_dv_show.get() else "*")
-
-    def _selected_dongvan_type_id(self) -> int:
-        raw = (self.var_dv_type.get() or "").strip()
-        head = raw.split("-", 1)[0].strip()
-        return self._int(head, 5)
-
-    def _check_dongvan(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.dongvan_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập DongVanFB API Key.")
-            return
-        self.btn_dv_check.configure(state="disabled")
-
-        def _worker() -> None:
-            try:
-                cli = DongVanClient(cfg.dongvan_api_key)
-                bal = cli.balance()
-                types = cli.account_types(in_stock_only=True)
-                mail_types = [t for t in types if any(k in t["name"].lower() for k in ("hotmail", "outlook", "gmail"))]
-                summary = ", ".join(f"id={t['id']} {t['name']} (tồn {t['quality']}, {t['price']}đ)" for t in mail_types[:6])
-                self._log_threadsafe(f"[DONGVAN] Số dư: {bal:,}đ | {summary}")
-                if mail_types:
-                    opts = tuple(f"{t['id']} - {t['name']} ({t['price']}đ | tồn {t['quality']})" for t in mail_types)
-                    def _upd() -> None:
-                        self.cmb_dv_type.configure(values=opts)
-                        cur_id = cfg.dongvan_account_type
-                        for opt in opts:
-                            if opt.startswith(f"{cur_id} "):
-                                self.var_dv_type.set(opt)
-                                break
-                        self._on_otp_mode_change()
-                    self.root.after(0, _upd)
-                else:
-                    self.root.after(0, self._on_otp_mode_change)
-            except (DongVanFatalError, DongVanError, Exception) as exc:
-                self._log_threadsafe(f"[DONGVAN] Lỗi kiểm tra: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _buy_dongvan(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.dongvan_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập DongVanFB API Key.")
-            return
-        qty = max(1, min(self._int(self.var_dv_qty.get(), 1), 100))
-        acc_type = self._selected_dongvan_type_id()
-        self.btn_dv_buy.configure(state="disabled")
-        self.btn_dv_check.configure(state="disabled")
-        self._log(f"[DONGVAN] Đang mua {qty} mail (account_type={acc_type})...")
-
-        def _worker() -> None:
-            try:
-                cli = DongVanClient(cfg.dongvan_api_key)
-                accounts, meta = cli.buy(account_type=acc_type, quantity=qty)
-                dv_path = cfg.abs(cfg.dongvan_gmail_file)
-                added = append_dongvan_accounts(dv_path, accounts)
-                emails = [a.email for a in accounts]
-                self._log_threadsafe(
-                    f"[DONGVAN] Mua thành công {len(accounts)} mail (mã đơn {meta['order_code']}, "
-                    f"tổng {meta['total_amount']:,}đ, còn lại {meta['balance']:,}đ) -> lưu {added} mới vào {cfg.dongvan_gmail_file}"
-                )
-                for addr in emails:
-                    self._log_threadsafe(f"  + {addr}")
-
-                def _apply() -> None:
-                    self._load_gmail_list(saved_selection=emails, sync_accounts=True)
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _apply)
-            except (DongVanFatalError, DongVanError, Exception) as exc:
-                self._log_threadsafe(f"[DONGVAN] Lỗi mua mail: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     def _toggle_gmail94_key(self) -> None:
         self.ent_g94_key.configure(show="" if self.var_g94_show.get() else "*")
 
@@ -1180,6 +960,89 @@ class App:
         if self.var_g94_auto_refill.get():
             self.var_loop_gmails.set(True)
             self.var_og_auto_refill.set(False)
+            self.var_smm_auto_refill.set(False)
+
+    def _toggle_shopmailmmo_key(self) -> None:
+        self.ent_smm_key.configure(show="" if self.var_smm_show.get() else "*")
+
+    def _on_smm_auto_refill_toggle(self) -> None:
+        if self.var_smm_auto_refill.get():
+            self.var_loop_gmails.set(True)
+            self.var_og_auto_refill.set(False)
+            self.var_g94_auto_refill.set(False)
+
+    def _check_shopmailmmo(self) -> None:
+        if self.running:
+            return
+        cfg = self._collect()
+        save_config(cfg)
+        if not cfg.shopmailmmo_api_key:
+            messagebox.showerror(APP_TITLE, "Chưa nhập ShopMailMMO API Key.")
+            return
+        self.btn_smm_check.configure(state="disabled")
+
+        def _worker() -> None:
+            try:
+                cli = ShopMailMMOClient(cfg.shopmailmmo_api_key, cfg.shopmailmmo_api_base)
+                me = cli.me()
+                svc = (cfg.shopmailmmo_service or "otp_gmail_museai").strip().lower() or "otp_gmail_museai"
+                st = cli.check_stock(svc)
+                self._log_threadsafe(
+                    f"[SHOPMAILMMO] TK: {me.get('email') or me.get('id') or 'OK'} | "
+                    f"Số dư: {me['balance']:,}đ | {st['service']}: {st['price']:,}đ/mail | tồn kho: {st['stock']:,}"
+                )
+            except (ShopMailMMOFatalError, ShopMailMMOError, Exception) as exc:
+                self._log_threadsafe(f"[SHOPMAILMMO] ! {exc}")
+            finally:
+                self.root.after(0, self._on_otp_mode_change)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _rent_shopmailmmo(self) -> None:
+        if self.running:
+            return
+        cfg = self._collect()
+        save_config(cfg)
+        if not cfg.shopmailmmo_api_key:
+            messagebox.showerror(APP_TITLE, "Chưa nhập ShopMailMMO API Key.")
+            return
+        qty = max(1, min(self._int(self.var_smm_qty.get(), 1), 50))
+        svc = (cfg.shopmailmmo_service or "otp_gmail_museai").strip().lower() or "otp_gmail_museai"
+        self.btn_smm_rent.configure(state="disabled")
+        self.btn_smm_check.configure(state="disabled")
+        self._log(f"[SHOPMAILMMO] Đang thuê {qty} Gmail dịch vụ {svc} (500đ/mail)...")
+
+        def _worker() -> None:
+            try:
+                cli = ShopMailMMOClient(cfg.shopmailmmo_api_key, cfg.shopmailmmo_api_base)
+                orders, meta = cli.create_orders(service=svc, quantity=qty)
+                if not orders:
+                    raise ShopMailMMOError("ShopMailMMO không trả về tài khoản nào.")
+                added = append_shopmailmmo_accounts(cfg.abs(cfg.shopmailmmo_gmail_file), orders)
+                bal_txt = ""
+                try:
+                    bal_txt = f" | còn dư {cli.balance():,}đ"
+                except Exception:
+                    pass
+                new_addrs = [o.email for o in orders]
+                self._log_threadsafe(
+                    f"[SHOPMAILMMO] Đã thuê {len(orders)}/{qty} Gmail (tổng {meta['total_vnd']:,}đ, {added} mới{bal_txt}): "
+                    + ", ".join(new_addrs[:5])
+                    + (" ..." if len(new_addrs) > 5 else "")
+                )
+
+                def _refresh() -> None:
+                    self._load_gmail_list(saved_selection=new_addrs, sync_accounts=False)
+                    self.var_otp_mode.set("auto")
+                    save_config(self._collect())
+                    self._on_otp_mode_change()
+
+                self.root.after(0, _refresh)
+            except (ShopMailMMOFatalError, ShopMailMMOError, Exception) as exc:
+                self._log_threadsafe(f"[SHOPMAILMMO] ! {exc}")
+                self.root.after(0, self._on_otp_mode_change)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _check_gmail94(self) -> None:
         if self.running:
@@ -1264,8 +1127,8 @@ class App:
         self._set_otpgmail_buttons(state)
         self.btn_g94_check.configure(state=state)
         self.btn_g94_rent.configure(state=state)
-        self.btn_dv_check.configure(state=state)
-        self.btn_dv_buy.configure(state=state)
+        self.btn_smm_check.configure(state=state)
+        self.btn_smm_rent.configure(state=state)
 
     @staticmethod
     def _int(value: str, default: int) -> int:
@@ -1676,6 +1539,14 @@ class App:
         cfg = self._collect()
         save_config(cfg)
         self._refresh_vpn_info()
+        if cfg.shopmailmmo_auto_refill:
+            if not (cfg.shopmailmmo_api_key or "").strip():
+                messagebox.showerror(APP_TITLE, "Đang bật 'Tự thuê bù ShopMailMMO' nhưng chưa nhập ShopMailMMO API Key.")
+                return
+            if not cfg.loop_gmails:
+                cfg.loop_gmails = True
+                self.var_loop_gmails.set(True)
+                save_config(cfg)
         if cfg.gmail94_auto_refill:
             if not (cfg.gmail94_api_key or "").strip():
                 messagebox.showerror(APP_TITLE, "Đang bật 'Tự thuê bù Gmail94' nhưng chưa nhập Gmail94 API Key.")
@@ -1696,14 +1567,15 @@ class App:
         has_auto_refill = (
             cfg.loop_gmails
             and (
-                (cfg.gmail94_auto_refill and bool((cfg.gmail94_api_key or "").strip()))
+                (cfg.shopmailmmo_auto_refill and bool((cfg.shopmailmmo_api_key or "").strip()))
+                or (cfg.gmail94_auto_refill and bool((cfg.gmail94_api_key or "").strip()))
                 or (cfg.otpgmail_auto_refill and bool((cfg.otpgmail_api_key or "").strip()))
             )
         )
         if not selected and not has_auto_refill:
             if (
                 not os.path.isfile(cfg.abs(cfg.gmail_file))
-                and not os.path.isfile(cfg.abs(cfg.dongvan_gmail_file))
+                and not os.path.isfile(cfg.abs(cfg.shopmailmmo_gmail_file))
                 and not os.path.isfile(cfg.abs(cfg.otpgmail_gmail_file))
                 and not os.path.isfile(cfg.abs(cfg.gmail94_gmail_file))
             ):
@@ -1715,12 +1587,25 @@ class App:
         for addr in selected:
             if cfg.gmail_otp_mode == "auto":
                 src = self.gmail_sources.get(addr, "direct")
-                if src in ("gmail94", "otpgmail", "dongvan"):
+                if src in ("shopmailmmo", "gmail94", "otpgmail"):
                     needed_modes.add(src)
                 else:
                     needed_modes.add("direct")
             else:
                 needed_modes.add(cfg.gmail_otp_mode)
+        if "shopmailmmo" in needed_modes:
+            smm_map = read_shopmailmmo_accounts(cfg)
+            missing_smm = [
+                a for a in selected
+                if (cfg.gmail_otp_mode == "shopmailmmo" or self.gmail_sources.get(a) == "shopmailmmo")
+                and a not in smm_map
+            ]
+            if missing_smm:
+                messagebox.showerror(
+                    APP_TITLE,
+                    f"Không thấy order_id ShopMailMMO cho {missing_smm[0]}. Hãy bấm 'Thuê ShopMMO' hoặc bật 'Tự thuê bù ShopMailMMO'.",
+                )
+                return
         if "gmail94" in needed_modes:
             g94_map = read_gmail94_accounts(cfg)
             if not (cfg.gmail94_api_key or "").strip():
@@ -1748,8 +1633,8 @@ class App:
             if need_key and not has_og_key:
                 messagebox.showerror(
                     APP_TITLE,
-                    "Có email OtpGmail cần đọc qua Batch API nhưng chưa nhập OtpGmail API Key.\n"
-                    "Hãy nhập API Key (og_...) rồi bấm 'Tải lô' (hoặc dán dòng email|proxyUrl cho Kho 1).",
+                    "Có email OtpGmail cần đọc qua API nhưng chưa nhập OtpGmail API Key.\n"
+                    "Hãy nhập API Key (og_...) rồi bấm 'Thuê mail' (hoặc dán dòng email|proxyUrl cho Kho 1).",
                 )
                 return
         if cfg.wg_enabled:

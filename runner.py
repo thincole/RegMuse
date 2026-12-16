@@ -14,25 +14,26 @@ from config import (
     append_created,
     append_gmail94_accounts,
     append_otpgmail_accounts,
-    archive_dead_dongvan,
+    append_shopmailmmo_accounts,
     archive_dead_gmail94,
     archive_dead_otpgmail,
+    archive_dead_shopmailmmo,
     load_all_gmail_entries,
-    read_dongvan_accounts,
     read_gmail94_accounts,
     read_gmails,
     read_otpgmail_accounts,
+    read_shopmailmmo_accounts,
     read_used,
     remove_redeemed,
     remove_used,
 )
-from dongvan import DongVanMailbox
 from flows import FlowError, RescuableGateError, meta_swap_email, muse_signup, save_shot
 from gmail94 import Gmail94FatalError, Gmail94Mailbox
 from mailbox import Mailbox, RoutedMailbox, random_alias
 from noise_export import export_from_context, import_account_to_hub, snapshot_context_cookies
 from otpgmail import OtpGmailFatalError, OtpGmailMailbox
 from sheet import SheetWriter
+from shopmailmmo import ShopMailMMOFatalError, ShopMailMMOMailbox, is_out_of_stock_error
 from vpn import OpenVPNManager, VPNAuthError, VPNError
 from wireguard_proxy import WGError, WireGuardPool, WireGuardTunnel
 
@@ -74,16 +75,6 @@ class Runner:
             min(1.5, max(1.0, float(cfg.mail_poll_seconds or 4.0))),
             cfg.mail_timeout_seconds,
         )
-        self.dongvan_accounts = read_dongvan_accounts(cfg)
-        self.dongvan_mb: DongVanMailbox | None = (
-            DongVanMailbox(
-                accounts=self.dongvan_accounts,
-                poll=max(float(cfg.mail_poll_seconds), 3.0),
-                timeout=cfg.mail_timeout_seconds,
-            )
-            if (self.dongvan_accounts or self.otp_mode == "dongvan")
-            else None
-        )
         self.otpgmail_accounts = read_otpgmail_accounts(cfg)
         self.otpgmail_mb: OtpGmailMailbox | None = (
             OtpGmailMailbox(
@@ -108,11 +99,23 @@ class Runner:
             if (self.gmail94_accounts or self.otp_mode == "gmail94" or (cfg.gmail94_api_key or "").strip())
             else None
         )
+        self.shopmailmmo_accounts = read_shopmailmmo_accounts(cfg)
+        self.shopmailmmo_mb: ShopMailMMOMailbox | None = (
+            ShopMailMMOMailbox(
+                api_key=cfg.shopmailmmo_api_key,
+                base=cfg.shopmailmmo_api_base,
+                accounts=self.shopmailmmo_accounts,
+                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
+                timeout=cfg.mail_timeout_seconds,
+            )
+            if (self.shopmailmmo_accounts or self.otp_mode == "shopmailmmo" or (cfg.shopmailmmo_api_key or "").strip())
+            else None
+        )
         self.mailbox = RoutedMailbox(
             self.direct_mb,
-            dongvan=self.dongvan_mb,
             otpgmail=self.otpgmail_mb,
             gmail94=self.gmail94_mb,
+            shopmailmmo=self.shopmailmmo_mb,
             mode=self.otp_mode,
             mail_domain=cfg.mail_domain,
             email_sources=self.email_sources,
@@ -223,11 +226,30 @@ class Runner:
     def _email_otp_mode(self, email: str) -> str:
         return self.mailbox.resolve_mode(email)
 
+    def _archive_spent_rental(self, email: str, reason: str) -> None:
+        """Tu dong day mail thue (ShopMailMMO / Gmail94 / OtpGmail) da chay du 5 acc hoac het han sang file *_expired.txt
+        de lan sau bam BAT DAU khong chay lai mail cu nua."""
+        low = (email or "").strip().lower()
+        try:
+            if low in self.shopmailmmo_accounts:
+                archive_dead_shopmailmmo(self.cfg, low, reason)
+            elif low in self.gmail94_accounts:
+                archive_dead_gmail94(self.cfg, low, reason)
+            elif low in self.otpgmail_accounts:
+                archive_dead_otpgmail(self.cfg, low, reason)
+        except Exception:
+            pass
+
     def _active_refill_provider(self) -> str:
-        """Tra ve nguon tu thue bu dang bat ('gmail94' hoac 'otpgmail' hoac '')."""
+        """Tra ve nguon tu thue bu dang bat ('shopmailmmo' | 'gmail94' | 'otpgmail' | '')."""
         cfg = self.cfg
         if self._refill_exhausted or self.stop.is_set():
             return ""
+        smm_ready = (
+            bool(cfg.shopmailmmo_auto_refill)
+            and bool((cfg.shopmailmmo_api_key or "").strip())
+            and self.shopmailmmo_mb is not None
+        )
         g94_ready = (
             bool(cfg.gmail94_auto_refill)
             and bool((cfg.gmail94_api_key or "").strip())
@@ -238,25 +260,26 @@ class Runner:
             and bool((cfg.otpgmail_api_key or "").strip())
             and self.otpgmail_mb is not None
         )
-        if g94_ready and (self.otp_mode == "gmail94" or not og_ready):
-            max_cap = max(0, int(cfg.gmail94_refill_max or 0))
-            if max_cap == 0 or self._refilled_count < max_cap:
-                return "gmail94"
-        if og_ready:
-            max_cap = max(0, int(cfg.otpgmail_refill_max or 0))
-            if max_cap == 0 or self._refilled_count < max_cap:
-                return "otpgmail"
-        if g94_ready:
-            max_cap = max(0, int(cfg.gmail94_refill_max or 0))
-            if max_cap == 0 or self._refilled_count < max_cap:
-                return "gmail94"
+        order = ["shopmailmmo", "gmail94", "otpgmail"]
+        if self.otp_mode in order:
+            order.remove(self.otp_mode)
+            order.insert(0, self.otp_mode)
+        flags = {
+            "shopmailmmo": (smm_ready, int(cfg.shopmailmmo_refill_max or 0)),
+            "gmail94": (g94_ready, int(cfg.gmail94_refill_max or 0)),
+            "otpgmail": (og_ready, int(cfg.otpgmail_refill_max or 0)),
+        }
+        for name in order:
+            ready, max_cap = flags[name]
+            if ready and (max_cap <= 0 or self._refilled_count < max_cap):
+                return name
         return ""
 
     def _can_auto_refill_otpgmail(self) -> bool:
         return bool(self._active_refill_provider())
 
     def _try_auto_refill_otpgmail(self, need_count: int = 0) -> list[str]:
-        """Thue bu mail Gmail94 hoac OtpGmail khi pool het (co khoa chong thue trung, tran so luong)."""
+        """Thue bu mail ShopMailMMO / Gmail94 / OtpGmail khi pool thieu (co canh kho khi tam het hang)."""
         with self._refill_lock:
             provider = self._active_refill_provider()
             if not provider:
@@ -265,6 +288,69 @@ class Runner:
             if now < self._refill_next_try_at:
                 return []
             cfg = self.cfg
+
+            if provider == "shopmailmmo":
+                assert self.shopmailmmo_mb is not None
+                max_cap = max(0, int(cfg.shopmailmmo_refill_max or 0))
+                base_qty = max(1, int(cfg.shopmailmmo_refill_qty or 1))
+                qty = max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                if max_cap > 0:
+                    left = max_cap - self._refilled_count
+                    if left <= 0:
+                        self._refill_exhausted = True
+                        self.log(f"! [TỰ THUÊ BÙ ShopMailMMO] Đã chạm trần {max_cap} mail/lượt chạy — dừng thuê thêm.")
+                        return []
+                    qty = min(qty, left)
+                svc = (cfg.shopmailmmo_service or "otp_gmail_museai").strip().lower() or "otp_gmail_museai"
+                self.log(f"[TỰ THUÊ BÙ ShopMailMMO] Pool thiếu mail -> đang thuê thêm {qty} Gmail dịch vụ {svc}...")
+                try:
+                    orders, meta = self.shopmailmmo_mb.client.create_orders(service=svc, quantity=qty)
+                except ShopMailMMOFatalError as exc:
+                    self._refill_exhausted = True
+                    self.log(f"! [TỰ THUÊ BÙ ShopMailMMO] Tắt thuê bù ({exc}) -> tiếp tục chạy nốt các Gmail còn trong pool.")
+                    return []
+                except Exception as exc:
+                    if is_out_of_stock_error(str(exc)):
+                        self._refill_next_try_at = time.time() + 15.0
+                        self.log(f"! [CANH KHO ShopMailMMO] Kho tạm hết hàng ({exc}) -> canh thử lại sau 15s")
+                        return []
+                    self._refill_consec_err += 1
+                    if self._refill_consec_err >= 5:
+                        self._refill_exhausted = True
+                        self.log(f"! [TỰ THUÊ BÙ ShopMailMMO] Lỗi 5 lần liên tiếp ({exc}) -> dừng thuê thêm.")
+                    else:
+                        wait_s = min(20.0 * self._refill_consec_err, 120.0)
+                        self._refill_next_try_at = time.time() + wait_s
+                        self.log(f"! [TỰ THUÊ BÙ ShopMailMMO] Lỗi lần {self._refill_consec_err}/5 ({exc}) -> thử lại sau {int(wait_s)}s")
+                    return []
+
+                if not orders:
+                    self._refill_next_try_at = time.time() + 15.0
+                    self.log("! [CANH KHO ShopMailMMO] Không trả về mail nào -> thử lại sau 15s")
+                    return []
+
+                self._refill_consec_err = 0
+                self._refilled_count += len(orders)
+                append_shopmailmmo_accounts(cfg.abs(cfg.shopmailmmo_gmail_file), orders)
+                added_emails: list[str] = []
+                for o in orders:
+                    addr = o.email.strip().lower()
+                    self.shopmailmmo_accounts[addr] = o
+                    self.email_sources[addr] = "shopmailmmo"
+                    self.mailbox.email_sources[addr] = "shopmailmmo"
+                    added_emails.append(addr)
+                self.shopmailmmo_mb.add_accounts(orders)
+                bal_txt = ""
+                try:
+                    bal_txt = f", còn dư {self.shopmailmmo_mb.client.balance():,}đ"
+                except Exception:
+                    pass
+                cap_txt = f"{self._refilled_count}/{max_cap}" if max_cap > 0 else f"{self._refilled_count}/∞"
+                self.log(
+                    f"[TỰ THUÊ BÙ ShopMailMMO] Đã thuê thêm {len(orders)} mail (đã bù {cap_txt}, {meta['total_vnd']:,}đ{bal_txt}): "
+                    + ", ".join(added_emails)
+                )
+                return added_emails
 
             if provider == "gmail94":
                 assert self.gmail94_mb is not None
@@ -287,6 +373,10 @@ class Runner:
                     self.log(f"! [TỰ THUÊ BÙ Gmail94] Tắt thuê bù ({exc}) -> tiếp tục chạy nốt các Gmail còn trong pool.")
                     return []
                 except Exception as exc:
+                    if is_out_of_stock_error(str(exc)):
+                        self._refill_next_try_at = time.time() + 15.0
+                        self.log(f"! [CANH KHO Gmail94] Kho tạm hết hàng ({exc}) -> canh vợt lại sau 15s")
+                        return []
                     self._refill_consec_err += 1
                     if self._refill_consec_err >= 5:
                         self._refill_exhausted = True
@@ -298,10 +388,8 @@ class Runner:
                     return []
 
                 if not orders:
-                    self._refill_consec_err += 1
-                    wait_s = min(20.0 * self._refill_consec_err, 120.0)
-                    self._refill_next_try_at = time.time() + wait_s
-                    self.log(f"! [TỰ THUÊ BÙ Gmail94] Không trả về mail nào -> thử lại sau {int(wait_s)}s")
+                    self._refill_next_try_at = time.time() + 15.0
+                    self.log("! [CANH KHO Gmail94] Không trả về mail nào -> canh lại sau 15s")
                     return []
 
                 self._refill_consec_err = 0
@@ -429,11 +517,18 @@ class Runner:
                 if low and "@" in low and low not in seen:
                     seen.add(low)
                     pending.append(low)
-            if not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail():
+            while not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail() and not self.stop.is_set():
                 prov = self._active_refill_provider()
-                refill_q = cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty
+                refill_q = (
+                    cfg.shopmailmmo_refill_qty if prov == "shopmailmmo"
+                    else (cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty)
+                )
                 init_need = max(int(cfg.workers or 1), int(refill_q or 1))
                 pending = self._try_auto_refill_otpgmail(need_count=init_need)
+                if not pending and self._can_auto_refill_otpgmail():
+                    wait_s = max(1.0, self._refill_next_try_at - time.time())
+                    if self.stop.wait(wait_s):
+                        break
             if not pending:
                 self.log("! Chưa tích chọn gmail nào để chạy.")
                 return {"ok": 0, "fail": 0, "total": 0}
@@ -441,11 +536,18 @@ class Runner:
             all_entries = load_all_gmail_entries(cfg)
             used = read_used(cfg)
             pending = [addr for addr, _ in all_entries if addr not in used]
-            if not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail():
+            while not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail() and not self.stop.is_set():
                 prov = self._active_refill_provider()
-                refill_q = cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty
+                refill_q = (
+                    cfg.shopmailmmo_refill_qty if prov == "shopmailmmo"
+                    else (cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty)
+                )
                 init_need = max(int(cfg.workers or 1), int(refill_q or 1))
                 pending = self._try_auto_refill_otpgmail(need_count=init_need)
+                if not pending and self._can_auto_refill_otpgmail():
+                    wait_s = max(1.0, self._refill_next_try_at - time.time())
+                    if self.stop.wait(wait_s):
+                        break
             if not pending:
                 self.log("! Không còn gmail nào chưa dùng trong " + cfg.abs(cfg.gmail_file))
                 return {"ok": 0, "fail": 0, "total": 0}
@@ -460,10 +562,17 @@ class Runner:
             self.total = total
 
         needed_modes = {self._email_otp_mode(m) for m in pool}
-        if "dongvan" in needed_modes:
-            missing_dv = [m for m in pool if self._email_otp_mode(m) == "dongvan" and m not in self.dongvan_accounts]
-            if missing_dv:
-                self.log(f"! Có {len(missing_dv)} mail chế độ DongVan nhưng thiếu refresh_token/client_id ({missing_dv[0]}).")
+        if "shopmailmmo" in needed_modes:
+            has_smm_key = bool((cfg.shopmailmmo_api_key or "").strip())
+            missing_smm = [
+                m for m in pool
+                if self._email_otp_mode(m) == "shopmailmmo" and m not in self.shopmailmmo_accounts
+            ]
+            if missing_smm:
+                self.log(
+                    f"! Có {len(missing_smm)} mail chế độ ShopMailMMO nhưng thiếu order_id ({missing_smm[0]}). "
+                    "Hãy nhập ShopMailMMO Key rồi bấm 'Thuê ShopMailMMO'."
+                )
                 return {"ok": 0, "fail": 0, "total": 0}
         if "gmail94" in needed_modes:
             has_g94_key = bool((cfg.gmail94_api_key or "").strip())
@@ -536,24 +645,30 @@ class Runner:
         elif self.wg_pool is None and self.proxies:
             self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
         n_direct = sum(1 for m in pool if self._email_otp_mode(m) == "direct")
+        n_smm = sum(1 for m in pool if self._email_otp_mode(m) == "shopmailmmo")
         n_g94 = sum(1 for m in pool if self._email_otp_mode(m) == "gmail94")
         n_og = sum(1 for m in pool if self._email_otp_mode(m) == "otpgmail")
-        n_dv = sum(1 for m in pool if self._email_otp_mode(m) == "dongvan")
         parts: list[str] = []
         if n_direct:
             parts.append(f"{n_direct} mail thật -> {cfg.mail_admin}")
+        if n_smm:
+            parts.append(f"{n_smm} ShopMailMMO -> API v2")
         if n_g94:
             parts.append(f"{n_g94} Gmail94 -> API")
         if n_og:
             parts.append(f"{n_og} OtpGmail -> API")
-        if n_dv:
-            parts.append(f"{n_dv} DongVan -> Graph/OAuth2")
         self.log(f"Nguồn đọc OTP ({self.otp_mode}): " + " | ".join(parts))
         if loop_mode:
             cd = max(0, int(cfg.loop_cooldown_seconds))
             self.log(f"Chế độ Lặp vòng Gmail: mục tiêu {total} tài khoản từ {len(pool)} Gmail (nghỉ {cd}s/mail, {workers} luồng)")
             refill_prov = self._active_refill_provider()
-            if refill_prov == "gmail94":
+            if refill_prov == "shopmailmmo":
+                cap_txt = str(int(cfg.shopmailmmo_refill_max)) if int(cfg.shopmailmmo_refill_max or 0) > 0 else "không giới hạn"
+                self.log(
+                    f"Tự thuê bù ShopMailMMO: BẬT ({cfg.shopmailmmo_service or 'otp_gmail_museai'}, "
+                    f"bù {max(1, int(cfg.shopmailmmo_refill_qty or 1))} mail/lần khi thiếu pool, trần {cap_txt} mail)"
+                )
+            elif refill_prov == "gmail94":
                 cap_txt = str(int(cfg.gmail94_refill_max)) if int(cfg.gmail94_refill_max or 0) > 0 else "không giới hạn"
                 self.log(
                     f"Tự thuê bù Gmail94: BẬT ({cfg.gmail94_service or 'museai'}, "
@@ -868,6 +983,7 @@ class Runner:
                             if burst_ok[picked_job.email] >= max_ok_per_burst:
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
+                                self._archive_spent_rental(picked_job.email, f"đã tạo đủ {ok_counts[picked_job.email]} acc")
                                 self.log(
                                     f"! Lặp vòng: {picked_job.email} đã tạo đủ {ok_counts[picked_job.email]} acc (ngưỡng 5 acc/Gmail Meta) -> loại khỏi vòng lặp"
                                 )
@@ -887,10 +1003,12 @@ class Runner:
                             if self._is_non_reusable(last_msg):
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
+                                self._archive_spent_rental(picked_job.email, last_msg or "non_reusable")
                                 self.log(f"! Lặp vòng: loại vĩnh viễn {picked_job.email} ({last_msg})")
                             elif is_welcome and (welcome_hits[picked_job.email] >= 2 or ok_counts.get(picked_job.email, 0) >= 3):
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
+                                self._archive_spent_rental(picked_job.email, f"meta_cap_welcome_{ok_counts.get(picked_job.email, 0)}ok")
                                 self.log(
                                     f"! Lặp vòng: loại {picked_job.email} (Meta chặn ngưỡng acc/mail — "
                                     f"đã tạo {ok_counts.get(picked_job.email, 0)} acc, dính welcome_bounce)"
@@ -898,6 +1016,7 @@ class Runner:
                             elif (welcome_hits.get(picked_job.email, 0) + otp_timeouts.get(picked_job.email, 0)) >= 2:
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
+                                self._archive_spent_rental(picked_job.email, f"meta_cap_to_{ok_counts.get(picked_job.email, 0)}ok")
                                 self.log(
                                     f"! Lặp vòng: loại {picked_job.email} (chặn ngưỡng Meta: "
                                     f"{welcome_hits.get(picked_job.email, 0)} welcome + {otp_timeouts.get(picked_job.email, 0)} timeout OTP)"
@@ -1128,9 +1247,9 @@ class Runner:
             job_otp_mode = self._email_otp_mode(job.email)
             otp_tag = {
                 "direct": "aptm",
+                "shopmailmmo": "ShopMailMMO API",
                 "gmail94": "Gmail94 API",
                 "otpgmail": "OtpGmail API",
-                "dongvan": "DongVan OAuth2",
             }.get(job_otp_mode, job_otp_mode)
             self._log_job(
                 job,
@@ -1200,7 +1319,7 @@ class Runner:
                 self.ok += 1
             self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
             return ("ok", None, "")
-        except (OtpGmailFatalError, Gmail94FatalError) as exc:
+        except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError) as exc:
             last_message = str(exc)
             self._log_job(job, f"LỖI API MAIL: {last_message}")
             self.stop.set()
@@ -1232,9 +1351,9 @@ class Runner:
                     pass
 
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
-        if job.email.lower() in self.dongvan_accounts and self._is_permanent_dead(last_message):
-            if archive_dead_dongvan(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại Hotmail checkpoint khỏi pool -> hotmail_checkpoint.txt")
+        if job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):
+            if archive_dead_shopmailmmo(self.cfg, job.email, last_message):
+                self._log_job(job, "đã loại mail ShopMailMMO hết hạn/hủy khỏi pool -> shopmailmmo_expired.txt")
         elif job.email.lower() in self.gmail94_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_gmail94(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail Gmail94 hết hạn/hủy khỏi pool -> gmail94_expired.txt")
@@ -1417,9 +1536,9 @@ class Runner:
                 job_otp_mode = self._email_otp_mode(job.email)
                 otp_tag = {
                     "direct": "aptm",
+                    "shopmailmmo": "ShopMailMMO API",
                     "otpgmail": "OtpGmail API",
                     "gmail94": "Gmail94 API",
-                    "dongvan": "DongVan OAuth2",
                 }.get(job_otp_mode, job_otp_mode)
                 self._log_job(job, f"bắt đầu (alias {alias}, OTP: {otp_tag}, {net_label})")
 
@@ -1494,7 +1613,7 @@ class Runner:
                 self._log_job(job, f"LỖI VPN AUTH: {last_message}")
                 self.stop.set()
                 break
-            except (OtpGmailFatalError, Gmail94FatalError) as exc:
+            except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError) as exc:
                 last_message = str(exc)
                 self._log_job(job, f"LỖI API MAIL: {last_message}")
                 self.stop.set()
@@ -1577,9 +1696,9 @@ class Runner:
         if self.vpn is not None:
             self._vpn_uses = max(self._vpn_uses + 1, int(self.cfg.vpn_rotate_every))
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
-        if job.email.lower() in self.dongvan_accounts and self._is_permanent_dead(last_message):
-            if archive_dead_dongvan(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại Hotmail checkpoint khỏi pool -> hotmail_checkpoint.txt")
+        if job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):
+            if archive_dead_shopmailmmo(self.cfg, job.email, last_message):
+                self._log_job(job, "đã loại mail ShopMailMMO hết hạn/hủy khỏi pool -> shopmailmmo_expired.txt")
         elif job.email.lower() in self.gmail94_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_gmail94(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail Gmail94 hết hạn/hủy khỏi pool -> gmail94_expired.txt")
