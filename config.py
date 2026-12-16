@@ -1,0 +1,636 @@
+"""Cau hinh cho tool dang ky Muse. Tat ca gia tri luu trong config.json canh file chay."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field, asdict
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+
+DEFAULTS = {
+    "gmail_file": "gmail.txt",
+    "dongvan_gmail_file": "hotmail_dongvan.txt",
+    "dongvan_api_key": "",
+    "dongvan_account_type": 5,
+    "otpgmail_gmail_file": "gmail_otpgmail.txt",
+    "otpgmail_api_key": "",
+    "otpgmail_api_base": "https://otpgmail.net",
+    "otpgmail_batch_id": "",
+    "otpgmail_service": "mta",
+    "otpgmail_domain": "gmail.com",
+    "otpgmail_warehouse": 99,
+    "otpgmail_auto_refill": False,
+    "otpgmail_refill_qty": 1,
+    "otpgmail_refill_max": 20,
+    "gmail94_gmail_file": "gmail_gmail94.txt",
+    "gmail94_api_key": "",
+    "gmail94_api_base": "https://gmail94.com/api",
+    "gmail94_service": "museai",
+    "gmail94_auto_refill": False,
+    "gmail94_refill_qty": 5,
+    "gmail94_refill_max": 200,
+    "accounts": 1,
+    "loop_gmails": False,
+    "loop_cooldown_seconds": 30,
+    "workers": 1,
+    "headless": False,
+    "block_media": True,
+    "export_noise": True,
+    "noise_warmup_vm": True,
+    "noise_accounts_json": "muse_noise_accounts.json",
+    "noise_cookies_txt": "muse_noise_cookies.txt",
+    "hub_auto_import": True,
+    "hub_url": "https://hub.aptm.io.vn",
+    "hub_api_key": "m2a_museai_video_studio_2026",
+    "proxy": "",
+    "vpn_enabled": False,
+    "vpn_dir": "ovpn",
+    "vpn_selected_files": [],
+    "vpn_user": "",
+    "vpn_pass": "",
+    "openvpn_exe": "",
+    "vpn_rotate_every": 1,
+    "vpn_timeout_seconds": 35,
+    "vpn_shuffle": False,
+    "wg_enabled": False,
+    "wg_dir": "wg",
+    "wg_selected_files": [],
+    "wg_shuffle": False,
+    "wireproxy_exe": "bin/wireproxy.exe",
+    "muse_url": "https://muse.ai/",
+    "meta_contact_url": "https://accountscenter.meta.com/account_overview/contact_points",
+    "mail_api_base": "https://mail.aptm.io.vn",
+    "mail_admin": "admin@aptm.io.vn",
+    "mail_domain": "aptm.io.vn",
+    "gmail_otp_mode": "auto",
+    "selected_gmails": [],
+    "referral_code": "",
+    "auto_invite": False,
+    "mail_poll_seconds": 4,
+    "mail_timeout_seconds": 150,
+    "otp_timeout_seconds": 120,
+    "step_timeout_seconds": 60,
+    "sheet_id": "",
+    "sheet_name": "accmuse",
+    "sheet_json": "service_account.json",
+    "sheet_enabled": True,
+    "results_csv": "ket_qua.csv",
+    "used_file": "gmail_da_dung.txt",
+    "redeemed_file": "da_quy_doi.txt",
+    "created_file": "acc_da_tao.txt",
+    "logs_dir": "logs",
+    "screenshots_on_error": True,
+}
+
+
+@dataclass
+class Config:
+    gmail_file: str = DEFAULTS["gmail_file"]
+    dongvan_gmail_file: str = DEFAULTS["dongvan_gmail_file"]
+    dongvan_api_key: str = ""
+    dongvan_account_type: int = 5
+    otpgmail_gmail_file: str = DEFAULTS["otpgmail_gmail_file"]
+    otpgmail_api_key: str = ""
+    otpgmail_api_base: str = DEFAULTS["otpgmail_api_base"]
+    otpgmail_batch_id: str = ""
+    otpgmail_service: str = DEFAULTS["otpgmail_service"]
+    otpgmail_domain: str = DEFAULTS["otpgmail_domain"]
+    otpgmail_warehouse: int = 99
+    otpgmail_auto_refill: bool = False
+    otpgmail_refill_qty: int = 1
+    otpgmail_refill_max: int = 20
+    gmail94_gmail_file: str = DEFAULTS["gmail94_gmail_file"]
+    gmail94_api_key: str = ""
+    gmail94_api_base: str = DEFAULTS["gmail94_api_base"]
+    gmail94_service: str = DEFAULTS["gmail94_service"]
+    gmail94_auto_refill: bool = False
+    gmail94_refill_qty: int = 5
+    gmail94_refill_max: int = 200
+    accounts: int = 1
+    loop_gmails: bool = False
+    loop_cooldown_seconds: int = 30
+    workers: int = 1
+    headless: bool = False
+    block_media: bool = True
+    export_noise: bool = True
+    noise_warmup_vm: bool = True
+    noise_accounts_json: str = DEFAULTS["noise_accounts_json"]
+    noise_cookies_txt: str = DEFAULTS["noise_cookies_txt"]
+    hub_auto_import: bool = True
+    hub_url: str = DEFAULTS["hub_url"]
+    hub_api_key: str = DEFAULTS["hub_api_key"]
+    proxy: str = ""
+    vpn_enabled: bool = False
+    vpn_dir: str = DEFAULTS["vpn_dir"]
+    vpn_selected_files: list[str] = field(default_factory=list)
+    vpn_user: str = ""
+    vpn_pass: str = ""
+    openvpn_exe: str = ""
+    vpn_rotate_every: int = 1
+    vpn_timeout_seconds: int = 35
+    vpn_shuffle: bool = False
+    wg_enabled: bool = False
+    wg_dir: str = DEFAULTS["wg_dir"]
+    wg_selected_files: list[str] = field(default_factory=list)
+    wg_shuffle: bool = False
+    wireproxy_exe: str = DEFAULTS["wireproxy_exe"]
+    muse_url: str = DEFAULTS["muse_url"]
+    meta_contact_url: str = DEFAULTS["meta_contact_url"]
+    mail_api_base: str = DEFAULTS["mail_api_base"]
+    mail_admin: str = DEFAULTS["mail_admin"]
+    mail_domain: str = DEFAULTS["mail_domain"]
+    gmail_otp_mode: str = DEFAULTS["gmail_otp_mode"]
+    selected_gmails: list[str] = field(default_factory=list)
+    referral_code: str = DEFAULTS["referral_code"]
+    auto_invite: bool = False
+    mail_poll_seconds: float = DEFAULTS["mail_poll_seconds"]
+    mail_timeout_seconds: float = DEFAULTS["mail_timeout_seconds"]
+    otp_timeout_seconds: float = DEFAULTS["otp_timeout_seconds"]
+    step_timeout_seconds: float = DEFAULTS["step_timeout_seconds"]
+    sheet_id: str = ""
+    sheet_name: str = DEFAULTS["sheet_name"]
+    sheet_json: str = DEFAULTS["sheet_json"]
+    sheet_enabled: bool = True
+    results_csv: str = DEFAULTS["results_csv"]
+    used_file: str = DEFAULTS["used_file"]
+    redeemed_file: str = DEFAULTS["redeemed_file"]
+    created_file: str = DEFAULTS["created_file"]
+    logs_dir: str = DEFAULTS["logs_dir"]
+    screenshots_on_error: bool = True
+
+    def abs(self, path: str) -> str:
+        if not path:
+            return path
+        return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
+
+    def proxies(self) -> list[str]:
+        return [ln.strip() for ln in (self.proxy or "").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, indent=2)
+
+
+def load_config(path: str = CONFIG_PATH) -> Config:
+    data = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                data.update({k: v for k, v in raw.items() if k in data})
+        except Exception:
+            pass
+    cfg = Config()
+    for key, value in data.items():
+        if hasattr(cfg, key):
+            if key in ("selected_gmails", "vpn_selected_files", "wg_selected_files"):
+                if isinstance(value, list):
+                    setattr(cfg, key, [str(x).strip().lower() for x in value if str(x).strip()])
+                else:
+                    setattr(cfg, key, [])
+            else:
+                setattr(cfg, key, value)
+    return cfg
+
+
+def save_config(cfg: Config, path: str = CONFIG_PATH) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(cfg.to_json())
+
+
+def _read_email_file(path: str) -> list[str]:
+    if not path or not os.path.isfile(path):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            raw = line.strip().strip(";,")
+            if not raw or raw.startswith("#"):
+                continue
+            value = raw.split("|", 1)[0].strip()
+            if "@" not in value:
+                continue
+            low = value.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            out.append(low)
+    return out
+
+
+def read_gmails(cfg: Config) -> list[str]:
+    """Doc danh sach email tu gmail_file (bo header/trung lap/khoang trang)."""
+    return _read_email_file(cfg.abs(cfg.gmail_file))
+
+
+def read_dongvan_accounts(cfg: Config) -> dict[str, "DongVanAccount"]:
+    """Doc tat ca tai khoan DongVanFB (email|pass|refresh_token|client_id) tu hotmail_dongvan.txt va gmail.txt."""
+    from dongvan import parse_dongvan_line
+
+    out: dict[str, "DongVanAccount"] = {}
+    for rel in (cfg.dongvan_gmail_file, cfg.gmail_file):
+        path = cfg.abs(rel)
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_dongvan_line(line)
+                if acc is not None:
+                    out[acc.email] = acc
+    return out
+
+
+def append_dongvan_accounts(path: str, accounts: list) -> int:
+    """Them tai khoan DongVanFB (email|pass|rt|cid) vao file, tranh trung lap."""
+    from dongvan import parse_dongvan_line
+
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    existing: dict[str, str] = {}
+    order: list[str] = []
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_dongvan_line(line)
+                if acc is not None and acc.email not in existing:
+                    existing[acc.email] = acc.to_line()
+                    order.append(acc.email)
+    added = 0
+    for acc in accounts:
+        addr = acc.email.strip().lower()
+        if not addr:
+            continue
+        if addr not in existing:
+            order.append(addr)
+            added += 1
+        existing[addr] = acc.to_line()
+    with open(path, "w", encoding="utf-8") as fh:
+        for addr in order:
+            fh.write(existing[addr] + "\n")
+    return added
+
+
+def read_otpgmail_accounts(cfg: Config) -> dict[str, "OtpGmailBatchMail"]:
+    """Doc tat ca tai khoan lo OtpGmail.net tu gmail_otpgmail.txt va gmail.txt."""
+    from otpgmail import parse_otpgmail_line
+
+    out: dict[str, "OtpGmailBatchMail"] = {}
+    for rel in (cfg.otpgmail_gmail_file, cfg.gmail_file):
+        path = cfg.abs(rel)
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_otpgmail_line(line)
+                if acc is not None:
+                    prev = out.get(acc.email)
+                    if prev is None or (acc.can_poll_order() and not prev.can_poll_order()) or (
+                        acc.can_poll_api() and not prev.can_poll_api() and not prev.can_poll_order()
+                    ) or (acc.can_poll_proxy() and not prev.can_poll_proxy() and not prev.can_poll_order()):
+                        out[acc.email] = acc
+    return out
+
+
+def append_otpgmail_accounts(path: str, accounts: list, replace_batch: bool = False) -> int:
+    """Luu danh sach email lo OtpGmail.net vao gmail_otpgmail.txt (tranh trung lap)."""
+    from otpgmail import parse_otpgmail_line
+
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    existing: dict[str, str] = {}
+    order: list[str] = []
+    if (not replace_batch) and os.path.isfile(path):
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_otpgmail_line(line)
+                if acc is not None and acc.email not in existing:
+                    existing[acc.email] = acc.to_line()
+                    order.append(acc.email)
+    added = 0
+    for acc in accounts:
+        addr = acc.email.strip().lower()
+        if not addr:
+            continue
+        if addr not in existing:
+            order.append(addr)
+            added += 1
+        existing[addr] = acc.to_line()
+    with open(path, "w", encoding="utf-8") as fh:
+        for addr in order:
+            fh.write(existing[addr] + "\n")
+    return added
+
+
+def archive_dead_otpgmail(cfg: Config, email: str, reason: str = "") -> bool:
+    """Chuyen 1 mail OtpGmail het han/huy/khoa ra khoi gmail_otpgmail.txt sang otpgmail_expired.txt."""
+    from otpgmail import parse_otpgmail_line
+
+    target = (email or "").strip().lower()
+    src_path = cfg.abs(cfg.otpgmail_gmail_file)
+    if not target or not src_path or not os.path.isfile(src_path):
+        return False
+    keep_lines: list[str] = []
+    removed_line = ""
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            acc = parse_otpgmail_line(line)
+            if acc is not None and acc.email == target:
+                removed_line = line
+            else:
+                keep_lines.append(line)
+    if not removed_line:
+        return False
+    with open(src_path, "w", encoding="utf-8") as fh:
+        for ln in keep_lines:
+            fh.write(ln + "\n")
+    dead_path = cfg.abs("otpgmail_expired.txt")
+    import time as _time
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(dead_path, "a", encoding="utf-8") as fh:
+        fh.write(f"{removed_line} # {stamp} | {reason}\n")
+    return True
+
+
+def read_gmail94_accounts(cfg: Config) -> dict[str, "Gmail94Order"]:
+    """Doc tat ca tai khoan thue tu Gmail94.com trong gmail_gmail94.txt va gmail.txt."""
+    from gmail94 import parse_gmail94_line
+
+    out: dict[str, "Gmail94Order"] = {}
+    for rel in (cfg.gmail94_gmail_file, cfg.gmail_file):
+        path = cfg.abs(rel)
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_gmail94_line(line)
+                if acc is not None:
+                    out[acc.email] = acc
+    return out
+
+
+def append_gmail94_accounts(path: str, orders: list) -> int:
+    """Luu danh sach don Gmail94.com vao gmail_gmail94.txt (tranh trung lap)."""
+    from gmail94 import parse_gmail94_line
+
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    existing: dict[str, str] = {}
+    order: list[str] = []
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                acc = parse_gmail94_line(line)
+                if acc is not None and acc.email not in existing:
+                    existing[acc.email] = acc.to_line()
+                    order.append(acc.email)
+    added = 0
+    for acc in orders:
+        addr = acc.email.strip().lower()
+        if not addr:
+            continue
+        if addr not in existing:
+            order.append(addr)
+            added += 1
+        existing[addr] = acc.to_line()
+    with open(path, "w", encoding="utf-8") as fh:
+        for addr in order:
+            fh.write(existing[addr] + "\n")
+    return added
+
+
+def archive_dead_gmail94(cfg: Config, email: str, reason: str = "") -> bool:
+    """Chuyen 1 don Gmail94 het han/huy ra khoi gmail_gmail94.txt sang gmail94_expired.txt."""
+    from gmail94 import parse_gmail94_line
+
+    target = (email or "").strip().lower()
+    src_path = cfg.abs(cfg.gmail94_gmail_file)
+    if not target or not src_path or not os.path.isfile(src_path):
+        return False
+    keep_lines: list[str] = []
+    removed_line = ""
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            acc = parse_gmail94_line(line)
+            if acc is not None and acc.email == target:
+                removed_line = line
+            else:
+                keep_lines.append(line)
+    if not removed_line:
+        return False
+    with open(src_path, "w", encoding="utf-8") as fh:
+        for ln in keep_lines:
+            fh.write(ln + "\n")
+    dead_path = cfg.abs("gmail94_expired.txt")
+    import time as _time
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(dead_path, "a", encoding="utf-8") as fh:
+        fh.write(f"{removed_line} # {stamp} | {reason}\n")
+    return True
+
+
+def archive_dead_dongvan(cfg: Config, email: str, reason: str = "") -> bool:
+    """Chuyen 1 Hotmail/Outlook bi checkpoint/2FA ra khoi hotmail_dongvan.txt sang hotmail_checkpoint.txt."""
+    from dongvan import parse_dongvan_line
+
+    target = (email or "").strip().lower()
+    src_path = cfg.abs(cfg.dongvan_gmail_file)
+    if not target or not src_path or not os.path.isfile(src_path):
+        return False
+    keep_lines: list[str] = []
+    removed_line = ""
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line:
+                continue
+            acc = parse_dongvan_line(line)
+            if acc is not None and acc.email == target:
+                removed_line = line
+            else:
+                keep_lines.append(line)
+    if not removed_line:
+        return False
+    with open(src_path, "w", encoding="utf-8") as fh:
+        for ln in keep_lines:
+            fh.write(ln + "\n")
+    dead_path = cfg.abs("hotmail_checkpoint.txt")
+    import time as _time
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(dead_path, "a", encoding="utf-8") as fh:
+        fh.write(f"{removed_line} # {stamp} | {reason}\n")
+    return True
+
+
+def write_email_list(path: str, emails: list[str]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    seen: set[str] = set()
+    clean: list[str] = []
+    for item in emails:
+        low = str(item or "").strip().lower()
+        if low and "@" in low and low not in seen:
+            seen.add(low)
+            clean.append(low)
+    with open(path, "w", encoding="utf-8") as fh:
+        for email in clean:
+            fh.write(email + "\n")
+
+
+def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
+    """Tra ve danh sach (email, source) voi source = 'direct' | 'dongvan' | 'otpgmail' | 'gmail94'.
+
+    Neu 1 email co don Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'; DongVanFB -> 'dongvan'.
+    """
+    from gmail94 import parse_gmail94_line
+    from otpgmail import parse_otpgmail_line
+
+    gmail94_map = read_gmail94_accounts(cfg)
+    otpgmail_map = read_otpgmail_accounts(cfg)
+    dongvan_map = read_dongvan_accounts(cfg)
+    tagged_in_main: dict[str, str] = {}
+    main_order: list[str] = []
+    main_path = cfg.abs(cfg.gmail_file)
+    if os.path.isfile(main_path):
+        with open(main_path, "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                raw = line.strip().strip(";,")
+                if not raw or raw.startswith("#"):
+                    continue
+                g94_acc = parse_gmail94_line(raw)
+                if g94_acc is not None:
+                    addr = g94_acc.email
+                    if addr not in tagged_in_main:
+                        main_order.append(addr)
+                    tagged_in_main[addr] = "gmail94"
+                    continue
+                og_acc = parse_otpgmail_line(raw)
+                if og_acc is not None:
+                    addr = og_acc.email
+                    if addr not in tagged_in_main:
+                        main_order.append(addr)
+                    tagged_in_main[addr] = "otpgmail"
+                    continue
+                parts = [p.strip() for p in raw.split("|")]
+                addr = parts[0].lower()
+                if "@" not in addr:
+                    continue
+                if addr not in tagged_in_main:
+                    main_order.append(addr)
+                if len(parts) >= 4 and parts[2] and parts[3]:
+                    tagged_in_main[addr] = "dongvan"
+                elif len(parts) >= 2 and parts[1].lower() in ("otpgmail", "otpgmail_batch"):
+                    tagged_in_main[addr] = "otpgmail"
+                elif len(parts) >= 2 and parts[1].lower() == "gmail94":
+                    tagged_in_main[addr] = "gmail94"
+                elif addr not in tagged_in_main:
+                    tagged_in_main[addr] = "direct"
+
+    entries: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for addr in main_order:
+        if addr in seen:
+            continue
+        seen.add(addr)
+        if addr in gmail94_map or tagged_in_main.get(addr) == "gmail94":
+            src = "gmail94"
+        elif addr in otpgmail_map or tagged_in_main.get(addr) == "otpgmail":
+            src = "otpgmail"
+        elif addr in dongvan_map or tagged_in_main.get(addr) == "dongvan":
+            src = "dongvan"
+        else:
+            src = "direct"
+        entries.append((addr, src))
+    for addr in gmail94_map:
+        if addr in seen:
+            continue
+        seen.add(addr)
+        entries.append((addr, "gmail94"))
+    for addr in otpgmail_map:
+        if addr in seen:
+            continue
+        seen.add(addr)
+        entries.append((addr, "otpgmail"))
+    for addr in dongvan_map:
+        if addr in seen:
+            continue
+        seen.add(addr)
+        entries.append((addr, "dongvan"))
+    return entries
+
+
+def read_used(cfg: Config) -> set[str]:
+    path = cfg.abs(cfg.used_file)
+    if not os.path.isfile(path):
+        return set()
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        return {ln.strip().lower() for ln in fh if ln.strip()}
+
+
+def append_used(cfg: Config, email: str) -> None:
+    path = cfg.abs(cfg.used_file)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(email.lower() + "\n")
+
+
+def read_redeemed(cfg: Config) -> set[str]:
+    path = cfg.abs(cfg.redeemed_file)
+    if not os.path.isfile(path):
+        return set()
+    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+        return {ln.strip().lower() for ln in fh if ln.strip()}
+
+
+def append_redeemed(cfg: Config, email: str) -> None:
+    path = cfg.abs(cfg.redeemed_file)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(email.lower() + "\n")
+
+
+def remove_redeemed(cfg: Config, email: str) -> None:
+    """Go gmail khoi da_quy_doi.txt sau khi da xoa khoi Meta de lan sau tao acc moi van quy doi duoc."""
+    path = cfg.abs(cfg.redeemed_file)
+    if not os.path.isfile(path):
+        return
+    try:
+        lines = [ln.strip() for ln in open(path, encoding="utf-8", errors="ignore") if ln.strip()]
+    except Exception:
+        return
+    keep = [ln for ln in lines if ln.lower() != email.lower()]
+    if len(keep) == len(lines):
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        for ln in keep:
+            fh.write(ln + "\n")
+
+
+def remove_used(cfg: Config, email: str) -> None:
+    """Go gmail khoi so 'dang ban' khi da xoa no khoi Tai khoan Meta."""
+    path = cfg.abs(cfg.used_file)
+    if not os.path.isfile(path):
+        return
+    try:
+        lines = [ln.strip() for ln in open(path, encoding="utf-8", errors="ignore") if ln.strip()]
+    except Exception:
+        return
+    keep = [ln for ln in lines if ln.lower() != email.lower()]
+    if len(keep) == len(lines):
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        for ln in keep:
+            fh.write(ln + "\n")
+
+
+def append_created(cfg: Config, gmail: str, alias: str, code: str) -> None:
+    """Luu lich su gmail -> email thay the -> ma moi."""
+    path = cfg.abs(cfg.created_file)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    import time as _time
+    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"{gmail.lower()}|{alias.lower()}|{code}|{stamp}\n")

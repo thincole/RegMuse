@@ -1,0 +1,37 @@
+# Python & IDE
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.idea/
+.vscode/
+*.bak
+
+# Cau hinh ca nhan, API key & service account (TUYET DOI KHONG day len GitHub)
+config.json
+.env
+*.json
+
+# Du lieu mail, ket qua, cookie, proxy ca nhan
+gmail*.txt
+hotmail*.txt
+otpgmail_expired.txt
+gmail94_expired.txt
+da_quy_doi.txt
+acc_da_tao.txt
+ket_qua.csv
+muse_noise_accounts.json
+muse_noise_cookies.txt
+Proxyus.txt
+proxies*.txt
+
+# Cau hinh VPN / WireGuard ca nhan & log
+wg/
+ovpn/
+logs/
+*.log
+
+# Thu muc / file tham khao cu
+muse-reg-tool/
+muse-reg-tool.zip
