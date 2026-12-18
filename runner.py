@@ -1235,8 +1235,9 @@ class Runner:
                                     otp_timeouts[m_addr] = otp_timeouts.get(m_addr, 0) + 1
                                 w_cnt = welcome_hits.get(m_addr, 0)
                                 t_cnt = otp_timeouts.get(m_addr, 0)
-                                if prev_tier == 2:
-                                    # Luot tham do Tang 2 van bi chan -> xac nhan can dot nay, ngu 4h cho dot 2
+                                err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
+                                if prev_tier == 2 or tot_ok >= 5:
+                                    # Luot tham do Tang 2 van bi chan HOAC mail da an du >=5 acc -> ngu thang 8h (khong dot luong thu vo ich)
                                     wake_at = now_done + self.SQUEEZE_T3_REST_SEC
                                     tier[m_addr] = 3
                                     ready_at[m_addr] = wake_at
@@ -1245,12 +1246,18 @@ class Runner:
                                     consec_fails[m_addr] = 0
                                     wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
                                     persist_action = ("save", 3, wake_at, f"cạn đợt ({tot_ok} acc)")
-                                    tier_log = (
-                                        f"! [VẮT KIỆT Tầng 3] {m_addr} thử hồi sức vẫn bị Meta chặn (tổng {tot_ok} acc) "
-                                        f"-> ngủ 8h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
-                                    )
-                                elif w_cnt >= 2 or (w_cnt + t_cnt) >= 3:
-                                    # Nghi hoi suc 20 phut roi thu 1 luot tham do (chua bo!)
+                                    if prev_tier == 2:
+                                        tier_log = (
+                                            f"! [VẮT KIỆT Tầng 3] {m_addr} thử hồi sức vẫn bị Meta chặn (tổng {tot_ok} acc) "
+                                            f"-> ngủ 8h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
+                                        )
+                                    else:
+                                        tier_log = (
+                                            f"! [VẮT KIỆT Tầng 3] {m_addr} đã đạt {tot_ok} acc và dính {err_tag} "
+                                            f"-> ngủ nhanh 8h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
+                                        )
+                                elif w_cnt >= 2 or t_cnt >= 2 or (w_cnt + t_cnt) >= 3:
+                                    # Mail <5 acc: nghi hoi suc 20 phut roi thu 1 luot tham do (chua bo!)
                                     wake_at = now_done + self.SQUEEZE_T2_REST_SEC
                                     tier[m_addr] = 2
                                     ready_at[m_addr] = wake_at
@@ -1263,7 +1270,6 @@ class Runner:
                                 else:
                                     # Loi lan 1 (co the do IP ban / OTP cham) -> KHONG loai, nghi ngan 2 phut doi IP vat tiep
                                     ready_at[m_addr] = now_done + self.SQUEEZE_T1_REST_SEC
-                                    err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
                                     tier_log = (
                                         f"! [VẮT KIỆT Tầng 1] {m_addr} dính {err_tag} lần {w_cnt + t_cnt} (tổng {tot_ok} acc) "
                                         f"-> nghỉ ngắn 2 phút rồi đổi IP vắt tiếp"
