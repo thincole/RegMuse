@@ -28,6 +28,7 @@ from config import (
     read_created_counts,
     read_created_stats,
     read_gmail94_accounts,
+    read_gmail_states,
     read_otpgmail_accounts,
     read_redeemed,
     read_rental_timestamps,
@@ -44,7 +45,7 @@ from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalErr
 from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
 from vpn_lease import HubVpnLeaseClient, default_client_id
 from webshare import WebshareClient, WebshareError, is_dynamic_proxy
-from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files
+from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files, vpn_account_group
 
 APP_TITLE = "Reg Muse Acc - Trình đăng ký tài khoản Muse"
 
@@ -69,6 +70,8 @@ class App:
         self.gmail_last_ok_labels: dict[str, tk.Label] = {}
         self.gmail_rented_labels: dict[str, tk.Label] = {}
         self._gmail_empty_label: ttk.Label | None = None
+        self._sleeping_gmails: set[str] = set()
+        self._last_wake_poll_ts = time.time()
         self.vpn_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
         root.title(APP_TITLE)
@@ -111,7 +114,7 @@ class App:
         self.var_loop_gmails = tk.BooleanVar(value=False)
         self.var_loop_cooldown = tk.StringVar(value="30")
         self.var_gmail_shuffle = tk.BooleanVar(value=True)
-        self.var_workers = tk.StringVar(value="1")
+        self.var_workers = tk.StringVar(value="18")
         self.var_headless = tk.BooleanVar(value=False)
         self.var_block_media = tk.BooleanVar(value=True)
         self.var_export_noise = tk.BooleanVar(value=True)
@@ -534,7 +537,8 @@ class App:
         ent_g_to = ttk.Entry(g_range_bar, textvariable=self.var_gmail_to, width=5)
         ent_g_to.pack(side="left", padx=(4, 6))
         ttk.Button(g_range_bar, text="Chọn khoảng", width=11, command=self._select_gmail_range).pack(side="left", padx=(0, 4))
-        ttk.Button(g_range_bar, text="Bỏ khoảng", width=10, command=self._unselect_gmail_range).pack(side="left")
+        ttk.Button(g_range_bar, text="Bỏ khoảng", width=10, command=self._unselect_gmail_range).pack(side="left", padx=(0, 4))
+        ttk.Button(g_range_bar, text="Chưa cạn", width=9, command=self._select_unsaturated_gmails).pack(side="left")
         ttk.Checkbutton(g_range_bar, text="Chọn ngẫu nhiên", variable=self.var_gmail_shuffle).pack(side="right")
         ent_g_from.bind("<Return>", lambda _e: self._select_gmail_range())
         ent_g_to.bind("<Return>", lambda _e: self._select_gmail_range())
@@ -823,6 +827,7 @@ class App:
         sess_cnt: int = 0,
         rented_ts: int = 0,
         last_ok_str: str = "",
+        state_tag: str = "",
     ) -> None:
         if self._gmail_empty_label is not None:
             try:
@@ -837,6 +842,8 @@ class App:
             tags.append("đã dùng")
         if email in redeemed:
             tags.append("đã quy đổi")
+        if state_tag:
+            tags.append(state_tag)
         if email in self.gmail_status:
             tags.append(self.gmail_status[email])
         label = f"{idx}. {email}" + (f"  [{', '.join(tags)}]" if tags else "")
@@ -943,12 +950,14 @@ class App:
         pruned_total = sum(pruned.values())
         if pruned_total > 0:
             parts = [f"{v} {k}" for k, v in pruned.items() if v > 0]
-            self._log(f"[TỰ DỌN 2 NGÀY] Đã xóa {pruned_total} mail thuê quá 2 ngày ({', '.join(parts)}) -> *_expired.txt")
+            self._log(f"[TỰ DỌN 72H] Đã xóa {pruned_total} mail thuê quá 72 giờ ({', '.join(parts)}) -> *_expired.txt")
         entries = load_all_gmail_entries(tmp_cfg)
         used = read_used(tmp_cfg)
         redeemed = read_redeemed(tmp_cfg)
         created_counts, last_ok_map = read_created_stats(tmp_cfg)
         rented_map = read_rental_timestamps(tmp_cfg)
+        gmail_states = read_gmail_states(tmp_cfg)
+        now_ui = time.time()
         if not entries:
             self._gmail_empty_label = ttk.Label(
                 self.gmail_inner,
@@ -972,7 +981,19 @@ class App:
         else:
             target_set = {g for g in gmails if g not in used}
 
+        self._sleeping_gmails.clear()
         for idx, (email, src) in enumerate(entries, start=1):
+            st_tag = ""
+            st_info = gmail_states.get(email)
+            if st_info:
+                cd_left = float(st_info.get("cooldown_until", 0.0) or 0.0) - now_ui
+                stg = int(st_info.get("stage", 1) or 1)
+                if cd_left > 60:
+                    self._sleeping_gmails.add(email)
+                    if stg == 3:
+                        st_tag = f"ngủ {cd_left / 3600.0:.1f}h"
+                    elif stg == 2:
+                        st_tag = f"hồi sức {int((cd_left + 59) // 60)}p"
             self._append_gmail_row(
                 idx=idx,
                 email=email,
@@ -984,6 +1005,7 @@ class App:
                 sess_cnt=0,
                 rented_ts=rented_map.get(email, 0),
                 last_ok_str=last_ok_map.get(email, ""),
+                state_tag=st_tag,
             )
 
         self.gmail_canvas.yview_moveto(0)
@@ -1003,6 +1025,30 @@ class App:
         for _, var in self.gmail_vars:
             var.set(False)
         self._update_gmail_count(sync_accounts=False)
+
+    def _select_unsaturated_gmails(self) -> None:
+        states = read_gmail_states(self.cfg)
+        now = time.time()
+        picked = 0
+        sleeping_t3 = 0
+        for email, var in self.gmail_vars:
+            st = states.get(email)
+            is_t3_sleep = bool(
+                st
+                and int(st.get("stage", 1) or 1) == 3
+                and float(st.get("cooldown_until", 0.0) or 0.0) > now
+            )
+            if is_t3_sleep:
+                var.set(False)
+                sleeping_t3 += 1
+            else:
+                var.set(True)
+                picked += 1
+        self._update_gmail_count(sync_accounts=True)
+        self._log(
+            f"[VẮT KIỆT] Đã chọn {picked}/{len(self.gmail_vars)} Gmail chưa cạn "
+            f"(bỏ qua {sleeping_t3} mail đang ngủ 8h chờ chạy lại)."
+        )
 
     def _parse_gmail_range(self) -> tuple[int, int] | None:
         total = len(self.gmail_vars)
@@ -1043,11 +1089,28 @@ class App:
         self._update_gmail_count(sync_accounts=True)
 
     # ------------------------------------------------------------ otp mode
+    def _sync_live_auto_refill(self) -> None:
+        """Ap dung ngay lap tuc viec bat/tat Tu thue bu vao Runner dang chay (khong can bam DUNG)."""
+        og_on = bool(self.var_og_auto_refill.get())
+        g94_on = bool(self.var_g94_auto_refill.get())
+        smm_on = bool(self.var_smm_auto_refill.get())
+        self.cfg.otpgmail_auto_refill = og_on
+        self.cfg.gmail94_auto_refill = g94_on
+        self.cfg.shopmailmmo_auto_refill = smm_on
+        if self.runner is not None:
+            self.runner.cfg.otpgmail_auto_refill = og_on
+            self.runner.cfg.gmail94_auto_refill = g94_on
+            self.runner.cfg.shopmailmmo_auto_refill = smm_on
+            if self.running:
+                active = "ShopMailMMO" if smm_on else ("Gmail94" if g94_on else ("OtpGmail" if og_on else "TẮT"))
+                self._log(f"[TỰ THUÊ BÙ] Cập nhật trực tiếp trong phiên đang chạy: {active}")
+
     def _on_og_auto_refill_toggle(self) -> None:
         if self.var_og_auto_refill.get():
             self.var_loop_gmails.set(True)
             self.var_g94_auto_refill.set(False)
             self.var_smm_auto_refill.set(False)
+        self._sync_live_auto_refill()
 
     def _toggle_otpgmail_key(self) -> None:
         self.ent_og_key.configure(show="" if self.var_og_show.get() else "*")
@@ -1186,6 +1249,7 @@ class App:
             self.var_loop_gmails.set(True)
             self.var_og_auto_refill.set(False)
             self.var_smm_auto_refill.set(False)
+        self._sync_live_auto_refill()
 
     def _toggle_shopmailmmo_key(self) -> None:
         self.ent_smm_key.configure(show="" if self.var_smm_show.get() else "*")
@@ -1195,6 +1259,7 @@ class App:
             self.var_loop_gmails.set(True)
             self.var_og_auto_refill.set(False)
             self.var_g94_auto_refill.set(False)
+        self._sync_live_auto_refill()
 
     def _check_shopmailmmo(self) -> None:
         if self.running:
@@ -1546,11 +1611,14 @@ class App:
         resolved = raw_dir if os.path.isabs(raw_dir) else os.path.join(BASE_DIR, raw_dir)
         if is_wg:
             total = len(list_wg_files(resolved))
-            sel = len(self._get_selected_ovpn_files())
+            sel_names = self._get_selected_ovpn_files()
+            sel = len(sel_names)
+            acc_groups = sorted({vpn_account_group(n) for n in sel_names}) if sel_names else ["acc1"]
+            eff_cap = min(WireGuardPool.MAX_TUNNELS_PER_ACCOUNT * max(1, len(acc_groups)), WireGuardPool.MAX_CONCURRENT_TUNNELS)
             wp_ok = bool(find_wireproxy(self.cfg.wireproxy_exe))
             parts = [
                 f"{sel}/{total} .conf",
-                f"Tối đa {WireGuardPool.MAX_CONCURRENT_TUNNELS} VPN/máy",
+                f"{len(acc_groups)} acc ({eff_cap} VPN/máy)",
                 "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe",
                 "Không đổi IP máy",
             ]
@@ -2126,16 +2194,21 @@ class App:
                 active = int(data.get("active_count") or 0)
                 cd_cnt = int(data.get("cooldown_count") or 0)
                 by_client = data.get("by_client") or {}
+                acct_cnt = data.get("account_counts") or {}
+                acct_txt = ""
+                if acct_cnt:
+                    acct_txt = " [" + ", ".join(f"{k}: {v}/9" for k, v in sorted(acct_cnt.items())) + "]"
+                total_cap = max(9, 9 * max(len(acct_cnt), 2))
                 if by_client:
                     parts = [
                         f"{cid} ({len(vpns)}): {', '.join(vpns)}"
                         for cid, vpns in sorted(by_client.items())
                     ]
                     self._log_threadsafe(
-                        f"[VPN HUB] Đang giữ {active}/9 VPN (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts)
+                        f"[VPN HUB] Đang giữ {active}/{total_cap} VPN{acct_txt} (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts)
                     )
                 else:
-                    self._log_threadsafe(f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/9, chờ xả UDP: {cd_cnt}).")
+                    self._log_threadsafe(f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/{total_cap}, chờ xả UDP: {cd_cnt}).")
             except Exception as exc:
                 self._log_threadsafe(f"[VPN HUB] ! {exc}")
             finally:
@@ -2212,6 +2285,8 @@ class App:
         except Exception:
             return
         added_any = False
+        rechecked_any = False
+        var_by_email = {e: v for e, v in self.gmail_vars}
         for addr, src in refilled:
             if addr not in self.gmail_count_labels:
                 self._append_gmail_row(
@@ -2227,7 +2302,10 @@ class App:
                     last_ok_str=last_ok_map.get(addr, ""),
                 )
                 added_any = True
-        if added_any:
+            elif addr in var_by_email and not var_by_email[addr].get():
+                var_by_email[addr].set(True)
+                rechecked_any = True
+        if added_any or rechecked_any:
             self._update_gmail_count(sync_accounts=False)
         for email, lbl in list(self.gmail_count_labels.items()):
             tot = total_map.get(email, 0)
@@ -2266,6 +2344,21 @@ class App:
             pass
         if self.running:
             self._refresh_session_stats()
+        elif self._sleeping_gmails and (time.time() - self._last_wake_poll_ts) >= 60.0:
+            self._last_wake_poll_ts = time.time()
+            try:
+                st_map = read_gmail_states(self.cfg)
+                now_p = time.time()
+                woken = [
+                    m for m in list(self._sleeping_gmails)
+                    if (m not in st_map) or float(st_map[m].get("cooldown_until", 0.0) or 0.0) <= now_p
+                ]
+                if woken:
+                    prev_sel = set(self._get_selected_gmails()) | set(woken)
+                    self._load_gmail_list(preserve_selection=False, saved_selection=list(prev_sel), sync_accounts=False)
+                    self._log(f"[VẮT KIỆT] {len(woken)} Gmail đã đủ 8h nghỉ -> tự động nạp lại & tích sẵn trong danh sách!")
+            except Exception:
+                pass
         self.root.after(200, self._drain_log)
 
 

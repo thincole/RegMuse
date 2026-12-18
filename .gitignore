@@ -27,8 +27,7 @@ muse_noise_cookies.txt
 Proxyus.txt
 proxies*.txt
 
-# Cau hinh VPN / WireGuard ca nhan & log
-wg/
+# Cau hinh OpenVPN & log (wg/*.conf duoc dong bo qua GitHub cho 3 may)
 ovpn/
 logs/
 *.log

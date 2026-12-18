@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass, field, asdict
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
-MAX_WORKERS = 8
+MAX_WORKERS = 24
+_GMAIL_STATE_LOCK = threading.Lock()
 
 DEFAULTS = {
     "gmail_file": "gmail.txt",
@@ -40,7 +42,7 @@ DEFAULTS = {
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
     "gmail_shuffle": True,
-    "workers": 1,
+    "workers": 18,
     "headless": False,
     "block_media": True,
     "export_noise": True,
@@ -92,6 +94,7 @@ DEFAULTS = {
     "used_file": "gmail_da_dung.txt",
     "redeemed_file": "da_quy_doi.txt",
     "created_file": "acc_da_tao.txt",
+    "gmail_state_file": "gmail_state.json",
     "logs_dir": "logs",
     "screenshots_on_error": True,
 }
@@ -128,7 +131,7 @@ class Config:
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
     gmail_shuffle: bool = True
-    workers: int = 1
+    workers: int = 18
     headless: bool = False
     block_media: bool = True
     export_noise: bool = True
@@ -180,6 +183,7 @@ class Config:
     used_file: str = DEFAULTS["used_file"]
     redeemed_file: str = DEFAULTS["redeemed_file"]
     created_file: str = DEFAULTS["created_file"]
+    gmail_state_file: str = DEFAULTS["gmail_state_file"]
     logs_dir: str = DEFAULTS["logs_dir"]
     screenshots_on_error: bool = True
 
@@ -517,11 +521,11 @@ def write_email_list(path: str, emails: list[str]) -> None:
             fh.write(email + "\n")
 
 
-RENTAL_MAX_AGE_SECONDS = 2 * 86400
+RENTAL_MAX_AGE_SECONDS = 3 * 86400
 
 
 def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS) -> dict[str, int]:
-    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 2 ngay (48h)."""
+    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 3 ngay (72h)."""
     from gmail94 import parse_gmail94_line
     from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
@@ -569,7 +573,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
             try:
                 with open(dead_path, "a", encoding="utf-8") as fh:
                     for ln in expired_lines:
-                        fh.write(f"{ln} # {stamp} | auto_expired_48h\n")
+                        fh.write(f"{ln} # {stamp} | auto_expired_72h\n")
             except Exception:
                 pass
 
@@ -610,7 +614,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
 def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
     """Tra ve danh sach (email, source) voi source = 'direct' | 'shopmailmmo' | 'gmail94' | 'otpgmail'.
 
-    Tu dong don sach mail thue qua han 2 ngay (48h) truoc khi nap.
+    Tu dong don sach mail thue qua han 3 ngay (72h) truoc khi nap.
     Uu tien nhan dien: ShopMailMMO -> 'shopmailmmo'; Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'.
     """
     from gmail94 import parse_gmail94_line
@@ -831,3 +835,107 @@ def read_rental_timestamps(cfg: Config) -> dict[str, int]:
         if ts > 0:
             rented[addr] = ts
     return rented
+
+
+def read_gmail_states(cfg: Config) -> dict[str, dict]:
+    """Doc trang thai vat kiet 3 tang (gmail_state.json) cua tung Gmail."""
+    path = cfg.abs(getattr(cfg, "gmail_state_file", "gmail_state.json") or "gmail_state.json")
+    now = time.time()
+    out: dict[str, dict] = {}
+    with _GMAIL_STATE_LOCK:
+        if not os.path.isfile(path):
+            return out
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                raw = json.load(fh)
+        except Exception:
+            return out
+    if not isinstance(raw, dict):
+        return out
+    for addr, info in raw.items():
+        low = str(addr or "").strip().lower()
+        if not low or "@" not in low or not isinstance(info, dict):
+            continue
+        stage = int(info.get("stage", 1) or 1)
+        cd_until = float(info.get("cooldown_until", 0.0) or 0.0)
+        updated_at = float(info.get("updated_at", 0.0) or 0.0)
+        # Bo cac ban ghi da qua han >72h
+        if updated_at > 0 and (now - updated_at) > RENTAL_MAX_AGE_SECONDS and cd_until <= now:
+            continue
+        out[low] = {
+            "stage": max(1, min(stage, 3)),
+            "cooldown_until": cd_until,
+            "reason": str(info.get("reason", "") or ""),
+            "updated_at": updated_at,
+        }
+    return out
+
+
+def _write_gmail_states_unlocked(path: str, data: dict[str, dict]) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def save_gmail_state(cfg: Config, email: str, stage: int, cooldown_until: float, reason: str = "") -> None:
+    """Luu trang thai nghi hoi suc / ngu 4h cua 1 Gmail de giu lai khi bat/tat tool."""
+    low = (email or "").strip().lower()
+    if not low or "@" not in low:
+        return
+    path = cfg.abs(getattr(cfg, "gmail_state_file", "gmail_state.json") or "gmail_state.json")
+    now = time.time()
+    with _GMAIL_STATE_LOCK:
+        data: dict[str, dict] = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    data = raw
+            except Exception:
+                data = {}
+        data[low] = {
+            "stage": max(1, min(int(stage), 3)),
+            "cooldown_until": round(float(cooldown_until), 1),
+            "reason": str(reason or "")[:100],
+            "updated_at": round(now, 1),
+        }
+        # Don cac ban ghi qua cu >72h
+        for k in list(data.keys()):
+            v = data.get(k)
+            if not isinstance(v, dict):
+                data.pop(k, None)
+                continue
+            upd = float(v.get("updated_at", 0.0) or 0.0)
+            cd = float(v.get("cooldown_until", 0.0) or 0.0)
+            if upd > 0 and (now - upd) > RENTAL_MAX_AGE_SECONDS and cd <= now:
+                data.pop(k, None)
+        try:
+            _write_gmail_states_unlocked(path, data)
+        except Exception:
+            pass
+
+
+def clear_gmail_state(cfg: Config, email: str) -> None:
+    """Xoa trang thai nghi/can khi Gmail da hoi suc OK hoac bi loai vinh vien."""
+    low = (email or "").strip().lower()
+    if not low:
+        return
+    path = cfg.abs(getattr(cfg, "gmail_state_file", "gmail_state.json") or "gmail_state.json")
+    with _GMAIL_STATE_LOCK:
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                raw = json.load(fh)
+        except Exception:
+            return
+        if not isinstance(raw, dict) or low not in raw:
+            return
+        raw.pop(low, None)
+        try:
+            _write_gmail_states_unlocked(path, raw)
+        except Exception:
+            pass

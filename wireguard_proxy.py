@@ -289,6 +289,15 @@ class WireGuardTunnel:
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def vpn_account_group(conf_path_or_name: str) -> str:
+    """Nhan dien nhom tai khoan ProtonVPN tu ten file (wg-*.conf -> acc1, wg2-*.conf -> acc2, ...)."""
+    bn = os.path.basename(str(conf_path_or_name or "")).strip().lower()
+    m = re.match(r"^(?:wg|acc)(\d+)-", bn)
+    if m and m.group(1):
+        return f"acc{m.group(1)}"
+    return "acc1"
+
+
 class WireGuardPool:
     """Quan ly danh sach file .conf ProtonVPN cho nhieu luong song song.
 
@@ -298,8 +307,9 @@ class WireGuardPool:
       cua tunnel da bat (ref-counted) thay vi tao ket noi WireGuard trung lap.
     """
 
-    MAX_CONCURRENT_TUNNELS = 3
-    MAX_CONCURRENT_STARTS = 2
+    MAX_TUNNELS_PER_ACCOUNT = 3
+    MAX_CONCURRENT_TUNNELS = 6
+    MAX_CONCURRENT_STARTS = 3
     IDLE_ROTATE_SECONDS = 185.0
     MAX_TUNNEL_USES = 20
     MAX_GATE_HITS = 3
@@ -324,7 +334,9 @@ class WireGuardPool:
         self.selected_files = [str(x).strip().lower() for x in (selected_files or []) if str(x).strip()]
         self.log: Log = log or (lambda *_: None)
         self.stop_event = stop_event
-        self.max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), self.MAX_CONCURRENT_TUNNELS))
+        self._requested_max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), self.MAX_CONCURRENT_TUNNELS))
+        self.max_tunnels = self._requested_max_tunnels
+        self.account_groups: list[str] = ["acc1"]
         self.lease_client = lease_client
         self.exe_path = ""
         self.files: list[str] = []
@@ -428,6 +440,15 @@ class WireGuardPool:
             random.shuffle(files)
         self.files = files
         self._cursor = 0
+        self.account_groups = sorted({vpn_account_group(f) for f in files}) or ["acc1"]
+        n_acc = max(1, len(self.account_groups))
+        # Tu dong scale tran tunnel theo so tai khoan ProtonVPN thuc co (1 acc -> 3 VPN/may, 2 acc -> 6 VPN/may)
+        self.max_tunnels = max(1, min(self._requested_max_tunnels, self.MAX_TUNNELS_PER_ACCOUNT * n_acc, self.MAX_CONCURRENT_TUNNELS))
+        if self.lease_client is not None:
+            self.lease_client.max_per_client = self.max_tunnels
+            self.lease_client.max_global = min(9 * n_acc, 30)
+            self.lease_client.max_per_account = 9
+            self.lease_client.max_per_client_account = self.MAX_TUNNELS_PER_ACCOUNT
         return files
 
     def validate(self) -> None:
@@ -498,12 +519,28 @@ class WireGuardPool:
                 live_slots = len(self._tunnels) + len(self._starting) + self._pending_hub_starts
 
         if allow_new_start and live_slots < self.max_tunnels and starting_slots < self.MAX_CONCURRENT_STARTS:
+            acct_counts: dict[str, int] = {}
+            for cp in list(self._tunnels.keys()) + list(self._starting):
+                ag = vpn_account_group(cp)
+                acct_counts[ag] = acct_counts.get(ag, 0) + 1
+            best_idx = -1
+            best_score: tuple[int, int] | None = None
             for offset in range(n):
                 idx = (self._cursor + offset) % n
                 cand = self.files[idx]
                 if cand in tried or cand in self._starting or cand in self._banned or cand in self._tunnels:
                     continue
-                self._cursor = (idx + 1) % n
+                ag = vpn_account_group(cand)
+                ac = acct_counts.get(ag, 0)
+                if ac >= self.MAX_TUNNELS_PER_ACCOUNT:
+                    continue
+                score = (ac, offset)
+                if best_score is None or score < best_score:
+                    best_score = score
+                    best_idx = idx
+            if best_idx >= 0:
+                cand = self.files[best_idx]
+                self._cursor = (best_idx + 1) % n
                 self._starting.add(cand)
                 return cand, None, evict
 

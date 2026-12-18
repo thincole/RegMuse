@@ -44,10 +44,9 @@ GITHUB_ZIP_URLS = [
     f"https://github.com/thincole/RegMuse/archive/refs/heads/{DEFAULT_BRANCH}.zip",
 ]
 
-# Thư mục cá nhân TUYỆT ĐỐI KHÔNG GHI ĐÈ khi cập nhật
+# Thư mục cá nhân TUYỆT ĐỐI KHÔNG GHI ĐÈ khi cập nhật (wg/ được đồng bộ để cập nhật danh sách VPN mới cho các máy)
 PROTECTED_DIRS = {
     ".git",
-    "wg",
     "ovpn",
     "logs",
     "venv",
@@ -229,7 +228,7 @@ def update_via_direct_download() -> bool:
         ]
         source_root = os.path.join(temp_dir, subdirs[0]) if subdirs else temp_dir
 
-        print("[*] Đang cập nhật mã nguồn (giữ nguyên config.json, wg/, ovpn/, logs/, danh sách mail)...")
+        print("[*] Đang cập nhật mã nguồn + file VPN wg/ (giữ nguyên config.json, ovpn/, logs/, danh sách mail)...")
         updated_count = 0
         skipped_busy = 0
 
