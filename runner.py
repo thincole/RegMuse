@@ -1098,15 +1098,15 @@ class Runner:
                                 job_seq += 1
                                 picked_job = Job(job_seq, target_ok, email)
                             else:
-                                # Chi cho phep thue bu khi 100% mail da qua Tang 1 + luot tham do Tang 2 (tat ca da vao Tang 3 ngu 4h)
-                                # va khong co mail Tang 3 nao sap tinh trong <= 5 phut
-                                tier12_alive = [m for m in active_pool if tier.get(m, 1) in (1, 2)]
-                                t3_waking_soon = [
+                                # Chi khoa thue bu khi con mail Tang 1 (chua vat xong) HOAC co mail Tang 2/3 dang chay/sap day trong <= 5 phut
+                                # (Tranh tinh trang 18 luong ngoi cho khong 15-20 phut chi vi 1-2 mail Tang 2 dang nghi; mail Tang 2 van tu day chay tiep khi du 20p!)
+                                tier1_alive = [m for m in active_pool if tier.get(m, 1) == 1]
+                                waking_soon = [
                                     m for m in active_pool
-                                    if tier.get(m, 1) == 3
+                                    if tier.get(m, 1) in (2, 3)
                                     and ((m in in_flight) or (ready_at.get(m, 0.0) <= now + self.REFILL_WAKE_WINDOW_SEC))
                                 ]
-                                can_squeeze_more = bool(tier12_alive or t3_waking_soon)
+                                can_squeeze_more = bool(tier1_alive or waking_soon)
                                 if not can_squeeze_more:
                                     if (
                                         self._can_auto_refill_otpgmail()
@@ -1136,7 +1136,7 @@ class Runner:
                                         wake_hm = time.strftime("%H:%M", time.localtime(earliest))
                                         last_sleep_log_ts = now
                                         sleep_notice = (
-                                            f"[VẮT KIỆT] Chờ {len(tier12_alive)} Gmail hồi sức vắt tiếp "
+                                            f"[VẮT KIỆT] Chờ {len(tier1_alive) + len(waking_soon)} Gmail hồi sức vắt tiếp "
                                             f"(mail dậy sớm nhất lúc {wake_hm}, còn ~{mins_left} phút — chưa thuê bù)..."
                                         )
                                     wait_sec = max(0.2, min(min_wait, 1.0))
