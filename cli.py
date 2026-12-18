@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from config import append_gmail94_accounts, append_otpgmail_accounts, append_shopmailmmo_accounts, load_config, save_config
+from config import MAX_WORKERS, append_gmail94_accounts, append_otpgmail_accounts, append_shopmailmmo_accounts, load_config, save_config
 from gmail94 import Gmail94Client
 from otpgmail import OtpGmailClient
 from runner import Runner
@@ -68,7 +68,7 @@ def main() -> int:
     if args.loop_cooldown >= 0:
         cfg.loop_cooldown_seconds = args.loop_cooldown
     if args.workers:
-        cfg.workers = args.workers
+        cfg.workers = max(1, min(int(args.workers), MAX_WORKERS))
     if args.headless:
         cfg.headless = True
     if args.show:

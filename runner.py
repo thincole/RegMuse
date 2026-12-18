@@ -10,6 +10,7 @@ from typing import Callable
 
 from browser import BrowserSession, parse_proxy
 from config import (
+    MAX_WORKERS,
     Config,
     append_created,
     append_gmail94_accounts,
@@ -142,7 +143,7 @@ class Runner:
                 selected_files=cfg.wg_selected_files,
                 log=self.log,
                 stop_event=self.force_stop_event,
-                max_tunnels=min(max(1, int(cfg.workers or 9)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
+                max_tunnels=min(max(1, min(int(cfg.workers or MAX_WORKERS), MAX_WORKERS)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
             )
         self.vpn: OpenVPNManager | None = None
         self._vpn_uses = 0
@@ -663,10 +664,11 @@ class Runner:
                 )
                 return {"ok": 0, "fail": 0, "total": 0}
 
+        capped_workers = max(1, min(int(cfg.workers or 1), MAX_WORKERS))
         if loop_mode and self._can_auto_refill_otpgmail():
-            workers = max(1, min(int(cfg.workers), total))
+            workers = max(1, min(capped_workers, total))
         else:
-            workers = max(1, min(int(cfg.workers), len(pool), total))
+            workers = max(1, min(capped_workers, len(pool), total))
         if self.wg_pool is not None:
             try:
                 self.wg_pool.validate()

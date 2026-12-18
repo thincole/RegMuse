@@ -17,6 +17,7 @@ from browser import parse_proxy
 from config import (
     BASE_DIR,
     CONFIG_PATH,
+    MAX_WORKERS,
     Config,
     append_gmail94_accounts,
     append_otpgmail_accounts,
@@ -129,7 +130,7 @@ class App:
         ttk.Label(acc_row, text="Nghỉ (s):").pack(side="left", padx=(10, 4))
         ttk.Entry(acc_row, textvariable=self.var_loop_cooldown, width=5).pack(side="left")
 
-        self._entry_row(left, 2, "Số luồng:", self.var_workers, width=8)
+        self._entry_row(left, 2, f"Số luồng (max {MAX_WORKERS}):", self.var_workers, width=8)
 
         proxy_head = ttk.Frame(left)
         proxy_head.grid(row=3, column=0, columnspan=3, sticky="we", pady=(8, 2))
@@ -582,7 +583,7 @@ class App:
         self.var_accounts.set(str(cfg.accounts))
         self.var_loop_gmails.set(bool(cfg.loop_gmails))
         self.var_loop_cooldown.set(str(max(0, int(cfg.loop_cooldown_seconds if cfg.loop_cooldown_seconds is not None else 30))))
-        self.var_workers.set(str(cfg.workers))
+        self.var_workers.set(str(max(1, min(int(cfg.workers or 1), MAX_WORKERS))))
         self.var_headless.set(bool(cfg.headless))
         self.var_block_media.set(bool(cfg.block_media))
         self.var_export_noise.set(bool(cfg.export_noise))
@@ -653,7 +654,8 @@ class App:
         cfg.accounts = max(1, self._int(self.var_accounts.get(), 1))
         cfg.loop_gmails = bool(self.var_loop_gmails.get())
         cfg.loop_cooldown_seconds = max(0, self._int(self.var_loop_cooldown.get(), 30))
-        cfg.workers = max(1, min(self._int(self.var_workers.get(), 1), 40))
+        cfg.workers = max(1, min(self._int(self.var_workers.get(), 1), MAX_WORKERS))
+        self.var_workers.set(str(cfg.workers))
         cfg.headless = bool(self.var_headless.get())
         cfg.block_media = bool(self.var_block_media.get())
         cfg.export_noise = bool(self.var_export_noise.get())
@@ -1523,7 +1525,12 @@ class App:
             total = len(list_wg_files(resolved))
             sel = len(self._get_selected_ovpn_files())
             wp_ok = bool(find_wireproxy(self.cfg.wireproxy_exe))
-            parts = [f"{sel}/{total} .conf", "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe", "Không đổi IP máy | Không cần Admin"]
+            parts = [
+                f"{sel}/{total} .conf",
+                f"Tối đa {WireGuardPool.MAX_CONCURRENT_TUNNELS} VPN/máy",
+                "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe",
+                "Không đổi IP máy",
+            ]
             color = "#0f766e" if (sel > 0 and wp_ok) else ("#b45309" if self.var_vpn_enabled.get() else "#666")
             self.lbl_vpn_info.configure(text=" | ".join(parts), foreground=color)
             return

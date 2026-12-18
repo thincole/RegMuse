@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, asdict
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+MAX_WORKERS = 8
 
 DEFAULTS = {
     "gmail_file": "gmail.txt",
@@ -208,6 +209,10 @@ def load_config(path: str = CONFIG_PATH) -> Config:
                     setattr(cfg, key, [])
             else:
                 setattr(cfg, key, value)
+    try:
+        cfg.workers = max(1, min(int(cfg.workers or 1), MAX_WORKERS))
+    except Exception:
+        cfg.workers = 1
     return cfg
 
 

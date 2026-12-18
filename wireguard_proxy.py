@@ -211,11 +211,8 @@ class WireGuardTunnel:
         try:
             proc = subprocess.Popen(
                 [self.wireproxy_exe, "-s", "-c", tmp_conf],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 creationflags=creationflags,
             )
         except Exception as exc:
@@ -238,12 +235,7 @@ class WireGuardTunnel:
                 if stop_event and stop_event.is_set():
                     raise WGError("Đã dừng theo yêu cầu")
                 if proc.poll() is not None:
-                    out = ""
-                    try:
-                        out = (proc.stdout.read() or "").strip() if proc.stdout else ""
-                    except Exception:
-                        pass
-                    raise WGError(f"wireproxy thoát sớm ({self.name}): {out[-160:]}")
+                    raise WGError(f"wireproxy thoát sớm ({self.name}, exit={proc.returncode})")
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.4):
                         listening = True
@@ -306,11 +298,12 @@ class WireGuardPool:
       cua tunnel da bat (ref-counted) thay vi tao ket noi WireGuard trung lap.
     """
 
-    MAX_CONCURRENT_TUNNELS = 9
+    MAX_CONCURRENT_TUNNELS = 3
+    MAX_CONCURRENT_STARTS = 2
     IDLE_ROTATE_SECONDS = 185.0
-    MAX_TUNNEL_USES = 10
+    MAX_TUNNEL_USES = 20
     MAX_GATE_HITS = 3
-    ROTATE_PACE_SECONDS = 30.0
+    ROTATE_PACE_SECONDS = 95.0
 
     def __init__(
         self,
@@ -346,6 +339,9 @@ class WireGuardPool:
         self._last_rotation_at = 0.0
         self._poisoned: set[str] = set()
         self._starting: set[str] = set()
+        self._consec_start_fails = 0
+        self._cooldown_until = 0.0
+        self._cooldown_logged_until = 0.0
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
 
@@ -427,7 +423,7 @@ class WireGuardPool:
                         if old_t is not None:
                             evict.append(old_t)
                         live_slots = len(self._tunnels) + len(self._starting)
-                if live_slots < self.max_tunnels:
+                if live_slots < self.max_tunnels and len(self._starting) < self.MAX_CONCURRENT_STARTS:
                     self._cursor = (idx + 1) % n
                     self._starting.add(cand)
                     return cand, None, evict
@@ -460,14 +456,15 @@ class WireGuardPool:
         if self._starting or len(self._tunnels) >= min(n, self.max_tunnels):
             return "", None, evict
 
-        # 4) Fallback cuoi: chi mo file chua co trong _tunnels/_starting
-        for offset in range(n):
-            idx = (self._cursor + offset) % n
-            cand = self.files[idx]
-            if cand not in self._tunnels and cand not in self._starting:
-                self._cursor = (idx + 1) % n
-                self._starting.add(cand)
-                return cand, None, evict
+        # 4) Fallback cuoi: chi mo file chua co trong _tunnels/_starting (giu tran MAX_CONCURRENT_STARTS)
+        if len(self._starting) < self.MAX_CONCURRENT_STARTS:
+            for offset in range(n):
+                idx = (self._cursor + offset) % n
+                cand = self.files[idx]
+                if cand not in self._tunnels and cand not in self._starting:
+                    self._cursor = (idx + 1) % n
+                    self._starting.add(cand)
+                    return cand, None, evict
         return "", None, evict
 
     def acquire(self, max_tries: int | None = None, exclude: set[str] | None = None) -> WireGuardTunnel:
@@ -484,6 +481,11 @@ class WireGuardPool:
                 raise WGError("Đã dừng theo yêu cầu")
             evict: list[WireGuardTunnel] = []
             with self._cond:
+                now_t = time.time()
+                if self._cooldown_until > now_t and not self._tunnels:
+                    wait_chunk = min(0.5, self._cooldown_until - now_t)
+                    self._cond.wait(timeout=max(0.1, wait_chunk))
+                    continue
                 conf_path, existing, evict = self._select_candidate_locked(tried)
                 if not conf_path and existing is None:
                     self._cond.wait(timeout=0.5)
@@ -514,15 +516,33 @@ class WireGuardPool:
                     self._uses[conf_path] = 0
                     self._gate_hits[conf_path] = 0
                     self._last_used[conf_path] = time.time()
+                    self._consec_start_fails = 0
+                    self._cooldown_until = 0.0
                     self._cond.notify_all()
                 self.log(f"WG OK: {tunnel.name} -> IP {exit_ip} (local :{tunnel.port})")
                 return tunnel
             except WGError as exc:
                 last_err = exc
+                cooldown_msg = ""
                 with self._cond:
                     self._starting.discard(conf_path)
+                    self._consec_start_fails += 1
+                    if self._consec_start_fails >= 4 and not self._tunnels:
+                        step = 1 + (self._consec_start_fails - 4) // 4
+                        wait_s = min(45.0 * step, 120.0)
+                        target_ts = time.time() + wait_s
+                        if target_ts > self._cooldown_until:
+                            self._cooldown_until = target_ts
+                        if self._cooldown_until > self._cooldown_logged_until + 1.0:
+                            self._cooldown_logged_until = self._cooldown_until
+                            cooldown_msg = (
+                                f"WG: ProtonVPN đang đầy 10 kết nối (hoặc máy khác đang chiếm slot) -> "
+                                f"tạm nghỉ {int(wait_s)}s cho phiên UDP cũ nhả slot rồi tự thử lại..."
+                            )
                     self._cond.notify_all()
                 self.log(f"WG lỗi ({attempts}/{limit}): {exc}")
+                if cooldown_msg:
+                    self.log(cooldown_msg)
         raise WGError(f"Không bật được WireGuard sau {limit} file .conf: {last_err}")
 
     def release(
