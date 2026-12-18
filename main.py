@@ -42,6 +42,7 @@ from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
 from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
 from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
+from vpn_lease import HubVpnLeaseClient, default_client_id
 from webshare import WebshareClient, WebshareError, is_dynamic_proxy
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files
 
@@ -109,6 +110,7 @@ class App:
         self.var_accounts = tk.StringVar(value="1")
         self.var_loop_gmails = tk.BooleanVar(value=False)
         self.var_loop_cooldown = tk.StringVar(value="30")
+        self.var_gmail_shuffle = tk.BooleanVar(value=True)
         self.var_workers = tk.StringVar(value="1")
         self.var_headless = tk.BooleanVar(value=False)
         self.var_block_media = tk.BooleanVar(value=True)
@@ -402,6 +404,8 @@ class App:
         self.var_vpn_show_pass = tk.BooleanVar(value=False)
         self.var_vpn_rotate = tk.StringVar(value="1")
         self.var_vpn_shuffle = tk.BooleanVar(value=False)
+        self.var_wg_hub_lease = tk.BooleanVar(value=True)
+        self.var_wg_client_id = tk.StringVar(value=default_client_id())
         self.var_openvpn_exe = tk.StringVar()
         self.wg_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
@@ -470,6 +474,18 @@ class App:
         self.btn_vpn_test = ttk.Button(opts, text="Test IP", command=self._test_vpn)
         self.btn_vpn_test.pack(side="right", padx=(0, 4))
         ttk.Button(opts, text="exe...", width=5, command=self._pick_openvpn_exe).pack(side="right", padx=(0, 4))
+
+        hub_vpn_row = ttk.Frame(vpn)
+        hub_vpn_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=(3, 0))
+        ttk.Checkbutton(
+            hub_vpn_row,
+            text="Chia VPN qua Hub (chống trùng 3 máy)",
+            variable=self.var_wg_hub_lease,
+        ).pack(side="left")
+        ttk.Label(hub_vpn_row, text="Tên máy:").pack(side="left", padx=(8, 3))
+        ttk.Entry(hub_vpn_row, textvariable=self.var_wg_client_id, width=13).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.btn_vpn_hub = ttk.Button(hub_vpn_row, text="Xem VPN Hub", width=12, command=self._check_vpn_hub)
+        self.btn_vpn_hub.pack(side="right")
         vpn.columnconfigure(1, weight=1)
 
         bar = ttk.Frame(outer)
@@ -519,6 +535,7 @@ class App:
         ent_g_to.pack(side="left", padx=(4, 6))
         ttk.Button(g_range_bar, text="Chọn khoảng", width=11, command=self._select_gmail_range).pack(side="left", padx=(0, 4))
         ttk.Button(g_range_bar, text="Bỏ khoảng", width=10, command=self._unselect_gmail_range).pack(side="left")
+        ttk.Checkbutton(g_range_bar, text="Chọn ngẫu nhiên", variable=self.var_gmail_shuffle).pack(side="right")
         ent_g_from.bind("<Return>", lambda _e: self._select_gmail_range())
         ent_g_to.bind("<Return>", lambda _e: self._select_gmail_range())
 
@@ -583,6 +600,7 @@ class App:
         self.var_accounts.set(str(cfg.accounts))
         self.var_loop_gmails.set(bool(cfg.loop_gmails))
         self.var_loop_cooldown.set(str(max(0, int(cfg.loop_cooldown_seconds if cfg.loop_cooldown_seconds is not None else 30))))
+        self.var_gmail_shuffle.set(bool(getattr(cfg, "gmail_shuffle", True)))
         self.var_workers.set(str(max(1, min(int(cfg.workers or 1), MAX_WORKERS))))
         self.var_headless.set(bool(cfg.headless))
         self.var_block_media.set(bool(cfg.block_media))
@@ -641,6 +659,8 @@ class App:
         self.var_vpn_pass.set(vpn_p)
         self.var_vpn_rotate.set(str(max(1, int(cfg.vpn_rotate_every or 1))))
         self.var_vpn_shuffle.set(bool(cfg.wg_shuffle if self.var_vpn_proto.get() == "wg" else cfg.vpn_shuffle))
+        self.var_wg_hub_lease.set(bool(getattr(cfg, "wg_hub_lease", True)))
+        self.var_wg_client_id.set((getattr(cfg, "wg_client_id", "") or "").strip() or default_client_id())
         self.var_openvpn_exe.set(cfg.openvpn_exe or find_openvpn(""))
         self._on_otp_mode_change()
         saved_srv = cfg.wg_selected_files if self.var_vpn_proto.get() == "wg" else cfg.vpn_selected_files
@@ -654,6 +674,7 @@ class App:
         cfg.accounts = max(1, self._int(self.var_accounts.get(), 1))
         cfg.loop_gmails = bool(self.var_loop_gmails.get())
         cfg.loop_cooldown_seconds = max(0, self._int(self.var_loop_cooldown.get(), 30))
+        cfg.gmail_shuffle = bool(self.var_gmail_shuffle.get())
         cfg.workers = max(1, min(self._int(self.var_workers.get(), 1), MAX_WORKERS))
         self.var_workers.set(str(cfg.workers))
         cfg.headless = bool(self.var_headless.get())
@@ -700,6 +721,8 @@ class App:
         is_wg = self.var_vpn_proto.get() == "wg"
         cfg.wg_enabled = use_proton and is_wg
         cfg.vpn_enabled = use_proton and (not is_wg)
+        cfg.wg_hub_lease = bool(self.var_wg_hub_lease.get())
+        cfg.wg_client_id = (self.var_wg_client_id.get() or "").strip() or default_client_id()
         if is_wg:
             cfg.wg_dir = self.var_active_vpn_dir.get().strip() or "wg"
             self.var_wg_dir.set(cfg.wg_dir)
@@ -2081,6 +2104,42 @@ class App:
                 self._log_threadsafe(f"[HUB] ! Không kết nối được {base}: {exc}")
             finally:
                 self.root.after(0, lambda: self.btn_hub_test.configure(state="normal"))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _check_vpn_hub(self) -> None:
+        cfg = self._collect()
+        client = HubVpnLeaseClient(
+            hub_url=cfg.hub_url,
+            api_key=cfg.hub_api_key,
+            client_id=cfg.wg_client_id,
+        )
+        if not client.enabled:
+            self._log("[VPN HUB] ! Chưa cấu hình Hub URL hoặc Hub API Key.")
+            return
+        self.btn_vpn_hub.configure(state="disabled")
+        self._log(f"[VPN HUB] Đang kiểm tra trạng thái mượn VPN trên {client.base} ...")
+
+        def _work() -> None:
+            try:
+                data = client.status()
+                active = int(data.get("active_count") or 0)
+                cd_cnt = int(data.get("cooldown_count") or 0)
+                by_client = data.get("by_client") or {}
+                if by_client:
+                    parts = [
+                        f"{cid} ({len(vpns)}): {', '.join(vpns)}"
+                        for cid, vpns in sorted(by_client.items())
+                    ]
+                    self._log_threadsafe(
+                        f"[VPN HUB] Đang giữ {active}/9 VPN (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts)
+                    )
+                else:
+                    self._log_threadsafe(f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/9, chờ xả UDP: {cd_cnt}).")
+            except Exception as exc:
+                self._log_threadsafe(f"[VPN HUB] ! {exc}")
+            finally:
+                self.root.after(0, lambda: self.btn_vpn_hub.configure(state="normal"))
 
         threading.Thread(target=_work, daemon=True).start()
 

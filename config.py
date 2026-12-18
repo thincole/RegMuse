@@ -39,6 +39,7 @@ DEFAULTS = {
     "accounts": 1,
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
+    "gmail_shuffle": True,
     "workers": 1,
     "headless": False,
     "block_media": True,
@@ -65,6 +66,8 @@ DEFAULTS = {
     "wg_dir": "wg",
     "wg_selected_files": [],
     "wg_shuffle": False,
+    "wg_hub_lease": True,
+    "wg_client_id": "",
     "wireproxy_exe": "bin/wireproxy.exe",
     "muse_url": "https://muse.ai/",
     "muse_http_signup": False,
@@ -124,6 +127,7 @@ class Config:
     accounts: int = 1
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
+    gmail_shuffle: bool = True
     workers: int = 1
     headless: bool = False
     block_media: bool = True
@@ -150,6 +154,8 @@ class Config:
     wg_dir: str = DEFAULTS["wg_dir"]
     wg_selected_files: list[str] = field(default_factory=list)
     wg_shuffle: bool = False
+    wg_hub_lease: bool = True
+    wg_client_id: str = ""
     wireproxy_exe: str = DEFAULTS["wireproxy_exe"]
     muse_url: str = DEFAULTS["muse_url"]
     muse_http_signup: bool = DEFAULTS["muse_http_signup"]

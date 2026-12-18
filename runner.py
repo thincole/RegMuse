@@ -39,6 +39,7 @@ from otpgmail import OtpGmailFatalError, OtpGmailMailbox
 from sheet import SheetWriter
 from shopmailmmo import ShopMailMMOFatalError, ShopMailMMOMailbox, is_out_of_stock_error
 from vpn import OpenVPNManager, VPNAuthError, VPNError
+from vpn_lease import HubVpnLeaseClient
 from webshare import expand_proxy_template, format_webshare_label, is_dynamic_proxy, parse_countries
 from wireguard_proxy import WGError, WireGuardPool, WireGuardTunnel
 
@@ -135,6 +136,16 @@ class Runner:
         self._proxy_cursor = 0
         self.wg_pool: WireGuardPool | None = None
         if cfg.wg_enabled:
+            lease_client = None
+            if getattr(cfg, "wg_hub_lease", True) and (cfg.hub_url or "").strip() and (cfg.hub_api_key or "").strip():
+                lease_client = HubVpnLeaseClient(
+                    hub_url=cfg.hub_url,
+                    api_key=cfg.hub_api_key,
+                    client_id=getattr(cfg, "wg_client_id", ""),
+                    max_per_client=WireGuardPool.MAX_CONCURRENT_TUNNELS,
+                    max_global=9,
+                    log=self.log,
+                )
             self.wg_pool = WireGuardPool(
                 wg_source=cfg.abs(cfg.wg_dir),
                 wireproxy_exe=cfg.abs(cfg.wireproxy_exe) if cfg.wireproxy_exe else "",
@@ -144,6 +155,7 @@ class Runner:
                 log=self.log,
                 stop_event=self.force_stop_event,
                 max_tunnels=min(max(1, min(int(cfg.workers or MAX_WORKERS), MAX_WORKERS)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
+                lease_client=lease_client,
             )
         self.vpn: OpenVPNManager | None = None
         self._vpn_uses = 0
@@ -599,6 +611,9 @@ class Runner:
             if not pending:
                 self.log("! Không còn gmail nào chưa dùng trong " + cfg.abs(cfg.gmail_file))
                 return {"ok": 0, "fail": 0, "total": 0}
+        gmail_shuffle = bool(getattr(cfg, "gmail_shuffle", True))
+        if gmail_shuffle and len(pending) > 1:
+            random.shuffle(pending)
         loop_mode = bool(cfg.loop_gmails)
         if loop_mode:
             total = max(1, int(cfg.accounts))
@@ -680,9 +695,14 @@ class Runner:
                 if workers > self.wg_pool.max_tunnels
                 else f"{workers} luồng mỗi luồng 1 IP riêng (KHÔNG đổi IP máy thật"
             )
+            hub_vpn_txt = (
+                f", chia VPN Hub: {self.wg_pool.lease_client.client_id}"
+                if (self.wg_pool.lease_client is not None and self.wg_pool.lease_client.enabled)
+                else ", chia VPN Hub: tắt"
+            )
             self.log(
                 f"Chế độ ProtonVPN WireGuard (wireproxy): {len(self.wg_pool.files)} file .conf — "
-                f"{wg_cap_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'})"
+                f"{wg_cap_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'}{hub_vpn_txt})"
             )
         if self.vpn is not None:
             try:
@@ -719,9 +739,10 @@ class Runner:
         if n_og:
             parts.append(f"{n_og} OtpGmail -> API")
         self.log(f"Nguồn đọc OTP ({self.otp_mode}): " + " | ".join(parts))
+        order_txt = "chọn ngẫu nhiên" if gmail_shuffle else "lần lượt"
         if loop_mode:
             cd = max(0, int(cfg.loop_cooldown_seconds))
-            self.log(f"Chế độ Lặp vòng Gmail: mục tiêu {total} tài khoản từ {len(pool)} Gmail (nghỉ {cd}s/mail, {workers} luồng)")
+            self.log(f"Chế độ Lặp vòng Gmail: mục tiêu {total} tài khoản từ {len(pool)} Gmail ({order_txt}, nghỉ {cd}s/mail, {workers} luồng)")
             refill_prov = self._active_refill_provider()
             if refill_prov == "shopmailmmo":
                 cap_txt = str(int(cfg.shopmailmmo_refill_max)) if int(cfg.shopmailmmo_refill_max or 0) > 0 else "không giới hạn"
@@ -743,7 +764,7 @@ class Runner:
                     f"kho {'tự chọn 99' if wh_val == 99 else wh_val}, bù {max(1, int(cfg.otpgmail_refill_qty or 1))} mail/lần khi hết pool, trần {cap_txt} mail)"
                 )
         else:
-            self.log(f"Bắt đầu: {total} tài khoản, {workers} luồng")
+            self.log(f"Bắt đầu: {total} tài khoản ({order_txt}), {workers} luồng")
         if workers > 1:
             self.log(f"Chạy {workers} luồng song song - OTP lọc theo đúng gmail/alias của từng acc")
 
@@ -907,9 +928,11 @@ class Runner:
         pool_lock = threading.Lock()
         refill_in_progress = False
         job_seq = 0
+        last_picked = ""
+        use_random_gmail = bool(getattr(cfg, "gmail_shuffle", True))
 
         def worker(wid: int) -> None:
-            nonlocal job_seq, refill_in_progress
+            nonlocal job_seq, refill_in_progress, last_picked
             init_proxy = (
                 "http://per-context"
                 if (self.wg_pool is not None or len(self.proxies) > 1 or self._has_dynamic_proxies)
@@ -956,7 +979,12 @@ class Runner:
                                 refill_in_progress = True
                                 need_refill = True
                             elif ready:
-                                email = ready[0]
+                                if use_random_gmail:
+                                    choices = [m for m in ready if m != last_picked] if (len(ready) > 1 and last_picked) else ready
+                                    email = random.choice(choices)
+                                    last_picked = email
+                                else:
+                                    email = ready[0]
                                 active_pool.remove(email)
                                 active_pool.append(email)
                                 in_flight.add(email)
@@ -1136,9 +1164,20 @@ class Runner:
             remaining = target_ok - self.ok
             need = min(len(active_pool), batch_cap, remaining)
 
-            # Chon `need` gmail khac nhau uu tien gmail ranh som nhat
-            ordered = sorted(active_pool, key=lambda m: (ready_at.get(m, 0.0), active_pool.index(m)))
-            chosen = ordered[:need]
+            # Chon `need` gmail khac nhau (ngau nhien trong cac mail da ranh neu bat gmail_shuffle)
+            if bool(getattr(cfg, "gmail_shuffle", True)):
+                now_wave = time.time()
+                ready_now = [m for m in active_pool if ready_at.get(m, 0.0) <= now_wave]
+                if len(ready_now) >= need:
+                    chosen = random.sample(ready_now, need)
+                else:
+                    rest = [m for m in active_pool if m not in ready_now]
+                    rest.sort(key=lambda m: (ready_at.get(m, 0.0), random.random()))
+                    random.shuffle(ready_now)
+                    chosen = (ready_now + rest)[:need]
+            else:
+                ordered = sorted(active_pool, key=lambda m: (ready_at.get(m, 0.0), active_pool.index(m)))
+                chosen = ordered[:need]
             # Doi cooldown cho cac gmail trong dot nay (chia nhip 0.5s de dung duoc ngay khi bam DUNG)
             max_wait = max((ready_at.get(m, 0.0) - time.time()) for m in chosen)
             if max_wait > 1.5:
