@@ -655,13 +655,14 @@ def complete_muse_flow(
         if stage != "meta_choice":
             break
         logged_choice = False
-        for _ in range(10):
+        for mc_try in range(10):
             clicked_lbl = _click_label_any(page, new_acc_labels)
             if clicked_lbl:
                 if not logged_choice:
                     log(f"  + Muse thay TK Meta cu -> chon '{clicked_lbl}'")
                     logged_choice = True
-            else:
+            elif mc_try >= 3:
+                # Chi fallback bam 'Tiep tuc' sau khi da doi ~4s ma man hinh thuc su khong co nut 'Tao tai khoan moi'
                 clicked_lbl = _click_label_any(page, existing_acc_labels)
                 if clicked_lbl and not logged_choice:
                     log(f"  + Muse thay TK Meta cu -> bam '{clicked_lbl}'")

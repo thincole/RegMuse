@@ -939,3 +939,35 @@ def clear_gmail_state(cfg: Config, email: str) -> None:
             _write_gmail_states_unlocked(path, raw)
         except Exception:
             pass
+
+
+_WG_BAN_LOCK = threading.Lock()
+
+
+def remove_selected_wg_file(cfg: Config, conf_name: str) -> bool:
+    """Tu dong bo tich 1 file .conf (VD dinh age_gate / 0 OK) khoi cfg.wg_selected_files va config.json."""
+    target = os.path.basename(str(conf_name or "")).strip().lower()
+    if not target:
+        return False
+    removed = False
+    with _WG_BAN_LOCK:
+        cur = [str(x).strip().lower() for x in (cfg.wg_selected_files or []) if str(x).strip()]
+        if target in cur:
+            cfg.wg_selected_files = [x for x in cur if x != target]
+            removed = True
+        if os.path.isfile(CONFIG_PATH):
+            try:
+                with open(CONFIG_PATH, "r", encoding="utf-8", errors="ignore") as fh:
+                    disk = json.load(fh)
+                if isinstance(disk, dict) and isinstance(disk.get("wg_selected_files"), list):
+                    disk_sel = [str(x).strip().lower() for x in disk["wg_selected_files"] if str(x).strip()]
+                    if target in disk_sel:
+                        disk["wg_selected_files"] = [x for x in disk_sel if x != target]
+                        tmp = CONFIG_PATH + ".tmp"
+                        with open(tmp, "w", encoding="utf-8") as fh:
+                            json.dump(disk, fh, ensure_ascii=False, indent=2)
+                        os.replace(tmp, CONFIG_PATH)
+                        removed = True
+            except Exception:
+                pass
+    return removed

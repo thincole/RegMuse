@@ -31,6 +31,7 @@ from config import (
     read_shopmailmmo_accounts,
     read_used,
     remove_redeemed,
+    remove_selected_wg_file,
     remove_used,
     save_gmail_state,
 )
@@ -168,6 +169,7 @@ class Runner:
                 stop_event=self.force_stop_event,
                 max_tunnels=min(max(1, min(int(cfg.workers or MAX_WORKERS), MAX_WORKERS)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
                 lease_client=lease_client,
+                on_ban=self._on_wg_banned,
             )
         self.vpn: OpenVPNManager | None = None
         self._vpn_uses = 0
@@ -279,6 +281,10 @@ class Runner:
 
     def _email_otp_mode(self, email: str) -> str:
         return self.mailbox.resolve_mode(email)
+
+    def _on_wg_banned(self, conf_name: str, reason: str) -> None:
+        if remove_selected_wg_file(self.cfg, conf_name):
+            self.log(f"WG: đã tự bỏ tích {conf_name} khỏi config.json ({reason} / 0 OK) để lần sau không chọn lại")
 
     def _archive_spent_rental(self, email: str, reason: str) -> None:
         """Tu dong day mail thue (ShopMailMMO / Gmail94 / OtpGmail) da chay du 5 acc hoac het han sang file *_expired.txt

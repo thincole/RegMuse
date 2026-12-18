@@ -326,6 +326,7 @@ class WireGuardPool:
         stop_event: threading.Event | None = None,
         max_tunnels: int = MAX_CONCURRENT_TUNNELS,
         lease_client=None,
+        on_ban: Callable[[str, str], None] | None = None,
     ) -> None:
         self.wg_source = wg_source
         self.wireproxy_pref = wireproxy_exe
@@ -338,6 +339,7 @@ class WireGuardPool:
         self.max_tunnels = self._requested_max_tunnels
         self.account_groups: list[str] = ["acc1"]
         self.lease_client = lease_client
+        self.on_ban = on_ban
         self.exe_path = ""
         self.files: list[str] = []
         self._cursor = 0
@@ -812,6 +814,7 @@ class WireGuardPool:
             return
         to_stop: WireGuardTunnel | None = None
         banned_msg = ""
+        ban_persist_name = ""
         with self._cond:
             cp = tunnel.conf_path
             cur = self._tunnels.get(cp)
@@ -825,15 +828,16 @@ class WireGuardPool:
                     self._ok_hits[cp] = self._ok_hits.get(cp, 0) + 1
                 if age_gate:
                     self._age_hits[cp] = self._age_hits.get(cp, 0) + 1
-                    # IP dinh age_gate >=2 lan ma chua tao duoc acc nao -> cach ly ca phien (tranh dot slot Gmail)
-                    if (
-                        self._age_hits[cp] >= 2
-                        and self._ok_hits.get(cp, 0) == 0
-                        and len(self.files) - len(self._banned) > self.max_tunnels
-                    ):
+                    # Dinh age_gate -> LOAI NGAY lap tuc khoi phien (va bo tich vinh vien neu 0 OK)
+                    ok_cnt = self._ok_hits.get(cp, 0)
+                    self._poisoned.add(cp)
+                    if len(self.files) - len(self._banned) > self.max_tunnels:
                         self._banned.add(cp)
-                        self._poisoned.add(cp)
-                        banned_msg = f"WG cách ly cả phiên: {tunnel.name} (dính age_gate {self._age_hits[cp]} lần / 0 OK)"
+                        banned_msg = f"WG LOẠI NGAY (age_gate): {tunnel.name} (OK phiên={ok_cnt}) -> ngắt & đổi IP khác"
+                        if ok_cnt == 0:
+                            ban_persist_name = tunnel.name.lower()
+                    else:
+                        banned_msg = f"WG dính age_gate: {tunnel.name} -> ngắt & xoay IP khác"
                 if gate_hit:
                     self._gate_hits[cp] = self._gate_hits.get(cp, 0) + 1
                     self._total_gate_hits[cp] = self._total_gate_hits.get(cp, 0) + 1
@@ -880,6 +884,11 @@ class WireGuardPool:
             self._cond.notify_all()
         if banned_msg:
             self.log(banned_msg)
+        if ban_persist_name and self.on_ban is not None:
+            try:
+                self.on_ban(ban_persist_name, "age_gate")
+            except Exception:
+                pass
         if to_stop is not None:
             try:
                 to_stop.stop()
