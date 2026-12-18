@@ -160,6 +160,7 @@ class Gmail94Client:
         params: dict | None = None,
         require_auth: bool = True,
         allow_404: bool = False,
+        allow_400: bool = False,
     ) -> tuple[int, dict]:
         if require_auth and not self.api_key:
             raise Gmail94FatalError("Chưa nhập Gmail94 API Key (token).")
@@ -187,6 +188,8 @@ class Gmail94Client:
             msg = str(data.get("message") or "Unauthorized")
             raise Gmail94FatalError(f"Gmail94 từ chối xác thực (HTTP {status_code}): {msg}")
         if status_code == 404 and allow_404:
+            return status_code, data
+        if status_code == 400 and allow_400:
             return status_code, data
         if status_code >= 500:
             msg = str(data.get("message") or f"HTTP {status_code}")
@@ -311,10 +314,17 @@ class Gmail94Client:
             params={"order_id": str(order_id).strip(), "service": svc},
             require_auth=True,
             allow_404=True,
+            allow_400=True,
         )
         msg = str(data.get("message") or "").strip()
         if code_http == 404:
             return "", msg or "Resource not found", True
+        if code_http == 400:
+            if _is_fatal_message(msg):
+                raise Gmail94FatalError(f"Gmail94: {msg}")
+            if _is_terminal_read_message(msg):
+                return "", msg or "Order closed", True
+            raise Gmail94Error(f"Gmail94 (HTTP 400): {msg}")
         if data.get("success") is True:
             inner = data.get("data") if isinstance(data.get("data"), dict) else {}
             raw_otp = (
@@ -443,7 +453,7 @@ class Gmail94Mailbox:
                 consec_term = 0
             elif is_term:
                 consec_term += 1
-                if consec_term >= 2:
+                if consec_term >= 1:
                     raise MailError(f"Đơn Gmail94 đã hết hạn/hủy ({msg}) cho {low}")
             else:
                 consec_term = 0

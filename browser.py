@@ -83,15 +83,13 @@ def parse_proxy(raw: str) -> Proxy | None:
             user, passwd = creds.split(":", 1)
         else:
             user = creds
+        text = host
     else:
         parts = text.split(":")
         if len(parts) == 4:
             host, port, user, passwd = parts
             text = f"{host}:{port}"
-        elif len(parts) == 2:
-            host = text
-        else:
-            host = text
+    text = text.strip().rstrip("/")
     return Proxy(server=f"{scheme}://{text}", username=user, password=passwd)
 
 

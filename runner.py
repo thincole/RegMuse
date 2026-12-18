@@ -19,9 +19,12 @@ from config import (
     archive_dead_otpgmail,
     archive_dead_shopmailmmo,
     load_all_gmail_entries,
+    read_created_counts,
+    read_created_stats,
     read_gmail94_accounts,
     read_gmails,
     read_otpgmail_accounts,
+    read_rental_timestamps,
     read_shopmailmmo_accounts,
     read_used,
     remove_redeemed,
@@ -35,6 +38,7 @@ from otpgmail import OtpGmailFatalError, OtpGmailMailbox
 from sheet import SheetWriter
 from shopmailmmo import ShopMailMMOFatalError, ShopMailMMOMailbox, is_out_of_stock_error
 from vpn import OpenVPNManager, VPNAuthError, VPNError
+from webshare import expand_proxy_template, format_webshare_label, is_dynamic_proxy, parse_countries
 from wireguard_proxy import WGError, WireGuardPool, WireGuardTunnel
 
 Log = Callable[[str], None]
@@ -124,6 +128,8 @@ class Runner:
         self.mailbox_lock = threading.Lock()
         self.writer = SheetWriter(cfg, log)
         self.proxies = cfg.proxies()
+        self._webshare_countries = parse_countries(cfg.webshare_countries)
+        self._has_dynamic_proxies = any(is_dynamic_proxy(p) for p in self.proxies)
         self.proxy_lock = threading.Lock()
         self._proxy_cursor = 0
         self.wg_pool: WireGuardPool | None = None
@@ -158,6 +164,12 @@ class Runner:
         self.fail = 0
         self.total = 0
         self._counter_lock = threading.Lock()
+        _init_counts, _init_last_ok = read_created_stats(cfg)
+        self._gmail_ok_counts: dict[str, int] = _init_counts
+        self._gmail_last_ok: dict[str, str] = _init_last_ok
+        self._gmail_rented_at: dict[str, int] = read_rental_timestamps(cfg)
+        self._gmail_session_ok: dict[str, int] = {}
+        self._refilled_emails: list[tuple[str, str]] = []
         self._refill_lock = threading.Lock()
         self._refilled_count = 0
         self._refill_consec_err = 0
@@ -167,6 +179,22 @@ class Runner:
     def get_stats(self) -> tuple[int, int, int]:
         with self._counter_lock:
             return self.ok, self.fail, self.total
+
+    def get_gmail_counts(self) -> tuple[dict[str, int], dict[str, int], list[tuple[str, str]]]:
+        with self._counter_lock:
+            return dict(self._gmail_ok_counts), dict(self._gmail_session_ok), list(self._refilled_emails)
+
+    def get_gmail_live_meta(
+        self,
+    ) -> tuple[dict[str, int], dict[str, int], dict[str, str], dict[str, int], list[tuple[str, str]]]:
+        with self._counter_lock:
+            return (
+                dict(self._gmail_ok_counts),
+                dict(self._gmail_session_ok),
+                dict(self._gmail_last_ok),
+                dict(self._gmail_rented_at),
+                list(self._refilled_emails),
+            )
 
     def _register_session(self, session: BrowserSession) -> None:
         with self._sessions_lock:
@@ -217,9 +245,9 @@ class Runner:
         if not self.proxies:
             return ""
         with self.proxy_lock:
-            value = self.proxies[self._proxy_cursor % len(self.proxies)]
+            raw = self.proxies[self._proxy_cursor % len(self.proxies)]
             self._proxy_cursor += 1
-            return value
+        return expand_proxy_template(raw, self._webshare_countries)
 
     def _log_job(self, job: Job, message: str) -> None:
         self.log(f"[{job.index}/{job.total}] {job.email} :: {message}")
@@ -341,6 +369,11 @@ class Runner:
                     self.mailbox.email_sources[addr] = "shopmailmmo"
                     added_emails.append(addr)
                 self.shopmailmmo_mb.add_accounts(orders)
+                now_rent = int(time.time())
+                with self._counter_lock:
+                    for addr in added_emails:
+                        self._gmail_rented_at[addr] = now_rent
+                        self._refilled_emails.append((addr, "shopmailmmo"))
                 bal_txt = ""
                 try:
                     bal_txt = f", còn dư {self.shopmailmmo_mb.client.balance():,}đ"
@@ -404,6 +437,11 @@ class Runner:
                     self.mailbox.email_sources[addr] = "gmail94"
                     added_emails.append(addr)
                 self.gmail94_mb.add_accounts(orders)
+                now_rent = int(time.time())
+                with self._counter_lock:
+                    for addr in added_emails:
+                        self._gmail_rented_at[addr] = now_rent
+                        self._refilled_emails.append((addr, "gmail94"))
                 bal_txt = ""
                 try:
                     bal_txt = f", còn dư {self.gmail94_mb.client.balance():,}đ"
@@ -474,6 +512,11 @@ class Runner:
                 self.mailbox.email_sources[addr] = "otpgmail"
                 added_emails.append(addr)
             self.otpgmail_mb.add_accounts(mails)
+            now_rent = int(time.time())
+            with self._counter_lock:
+                for addr in added_emails:
+                    self._gmail_rented_at[addr] = now_rent
+                    self._refilled_emails.append((addr, "otpgmail"))
             bal_txt = ""
             try:
                 bal_txt = f", còn dư {self.otpgmail_mb.client.balance():,}đ"
@@ -494,6 +537,9 @@ class Runner:
                 return f"{ovpn_name} ({vpn_ip})"
             return vpn_ip or ovpn_name
         if proxy_raw:
+            ws_lbl = format_webshare_label(proxy_raw)
+            if ws_lbl:
+                return ws_lbl
             px = parse_proxy(proxy_raw)
             if px is not None:
                 return px.server.split("://", 1)[-1]
@@ -649,7 +695,14 @@ class Runner:
                 f"(đổi IP mỗi {batch_size} tài khoản, ngẫu nhiên={'bật' if cfg.vpn_shuffle else 'tắt'})"
             )
         elif self.wg_pool is None and self.proxies:
-            self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
+            if self._has_dynamic_proxies:
+                cc_txt = "/".join(c.upper() for c in self._webshare_countries)
+                self.log(
+                    f"Chế độ Proxy xoay phiên động (Webshare/Residential): {workers} luồng "
+                    f"(mỗi lượt 1 IP riêng qua {cc_txt})"
+                )
+            else:
+                self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
         n_direct = sum(1 for m in pool if self._email_otp_mode(m) == "direct")
         n_smm = sum(1 for m in pool if self._email_otp_mode(m) == "shopmailmmo")
         n_g94 = sum(1 for m in pool if self._email_otp_mode(m) == "gmail94")
@@ -715,7 +768,7 @@ class Runner:
         def worker(wid: int) -> None:
             init_proxy = (
                 "http://per-context"
-                if (self.wg_pool is not None or (self.vpn is None and len(self.proxies) > 1))
+                if (self.wg_pool is not None or (self.vpn is None and (len(self.proxies) > 1 or self._has_dynamic_proxies)))
                 else ("" if self.vpn is not None else self._pick_proxy())
             )
             session = BrowserSession(cfg.headless, init_proxy, lambda m: self.log(f"[W{wid}] {m}"))
@@ -847,12 +900,8 @@ class Runner:
         consec_fails: dict[str, int] = {m: 0 for m in active_pool}
         rate_hits: dict[str, int] = {m: 0 for m in active_pool}
         ok_counts: dict[str, int] = {m: 0 for m in active_pool}
-        burst_ok: dict[str, int] = {m: 0 for m in active_pool}
         welcome_hits: dict[str, int] = {m: 0 for m in active_pool}
         otp_timeouts: dict[str, int] = {m: 0 for m in active_pool}
-        # Meta chan tao acc moi sau dung 5 acc/dot tren 1 Gmail -> cho ngu 4h cho mo lai va tu thue bu mail moi ngay
-        max_ok_per_burst = 5
-        burst_sleep_sec = 4 * 3600.0
         pool_lock = threading.Lock()
         refill_in_progress = False
         job_seq = 0
@@ -861,7 +910,7 @@ class Runner:
             nonlocal job_seq, refill_in_progress
             init_proxy = (
                 "http://per-context"
-                if (self.wg_pool is not None or len(self.proxies) > 1)
+                if (self.wg_pool is not None or len(self.proxies) > 1 or self._has_dynamic_proxies)
                 else self._pick_proxy()
             )
             session = BrowserSession(cfg.headless, init_proxy, lambda m: self.log(f"[W{wid}] {m}"))
@@ -938,7 +987,6 @@ class Runner:
                                         consec_fails[addr] = 0
                                         rate_hits[addr] = 0
                                         ok_counts[addr] = 0
-                                        burst_ok[addr] = 0
                                         welcome_hits[addr] = 0
                                         otp_timeouts[addr] = 0
                                 refill_in_progress = False
@@ -985,16 +1033,7 @@ class Runner:
                             otp_timeouts[picked_job.email] = 0
                             welcome_hits[picked_job.email] = 0
                             ok_counts[picked_job.email] = ok_counts.get(picked_job.email, 0) + 1
-                            burst_ok[picked_job.email] = burst_ok.get(picked_job.email, 0) + 1
-                            if burst_ok[picked_job.email] >= max_ok_per_burst:
-                                if picked_job.email in active_pool:
-                                    active_pool.remove(picked_job.email)
-                                self._archive_spent_rental(picked_job.email, f"đã tạo đủ {ok_counts[picked_job.email]} acc")
-                                self.log(
-                                    f"! Lặp vòng: {picked_job.email} đã tạo đủ {ok_counts[picked_job.email]} acc (ngưỡng 5 acc/Gmail Meta) -> loại khỏi vòng lặp"
-                                )
-                            else:
-                                ready_at[picked_job.email] = time.time() + cooldown
+                            ready_at[picked_job.email] = time.time() + cooldown
                         else:
                             consec_fails[picked_job.email] = consec_fails.get(picked_job.email, 0) + 1
                             low_err = (last_msg or "").lower()
@@ -1009,23 +1048,24 @@ class Runner:
                             if self._is_non_reusable(last_msg):
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
-                                self._archive_spent_rental(picked_job.email, last_msg or "non_reusable")
-                                self.log(f"! Lặp vòng: loại vĩnh viễn {picked_job.email} ({last_msg})")
+                                if self._is_otpgmail_dead(last_msg):
+                                    self._archive_spent_rental(picked_job.email, last_msg or "dead")
+                                    self.log(f"! Lặp vòng: loại vĩnh viễn {picked_job.email} ({last_msg})")
+                                else:
+                                    self.log(f"! Lặp vòng: bỏ qua trong phiên {picked_job.email} ({last_msg})")
                             elif is_welcome and (welcome_hits[picked_job.email] >= 2 or ok_counts.get(picked_job.email, 0) >= 3):
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
-                                self._archive_spent_rental(picked_job.email, f"meta_cap_welcome_{ok_counts.get(picked_job.email, 0)}ok")
                                 self.log(
-                                    f"! Lặp vòng: loại {picked_job.email} (Meta chặn ngưỡng acc/mail — "
-                                    f"đã tạo {ok_counts.get(picked_job.email, 0)} acc, dính welcome_bounce)"
+                                    f"! Lặp vòng: tạm dừng trong phiên {picked_job.email} (Meta chặn ngưỡng acc/mail — "
+                                    f"đã tạo {ok_counts.get(picked_job.email, 0)} acc, dính welcome_bounce; giữ trong file 2 ngày)"
                                 )
                             elif (welcome_hits.get(picked_job.email, 0) + otp_timeouts.get(picked_job.email, 0)) >= 2:
                                 if picked_job.email in active_pool:
                                     active_pool.remove(picked_job.email)
-                                self._archive_spent_rental(picked_job.email, f"meta_cap_to_{ok_counts.get(picked_job.email, 0)}ok")
                                 self.log(
-                                    f"! Lặp vòng: loại {picked_job.email} (chặn ngưỡng Meta: "
-                                    f"{welcome_hits.get(picked_job.email, 0)} welcome + {otp_timeouts.get(picked_job.email, 0)} timeout OTP)"
+                                    f"! Lặp vòng: tạm dừng trong phiên {picked_job.email} (chặn ngưỡng Meta: "
+                                    f"{welcome_hits.get(picked_job.email, 0)} welcome + {otp_timeouts.get(picked_job.email, 0)} timeout OTP; giữ trong file 2 ngày)"
                                 )
                             elif self._is_rate_limited(last_msg):
                                 rate_hits[picked_job.email] = rate_hits.get(picked_job.email, 0) + 1
@@ -1279,6 +1319,8 @@ class Runner:
                 lambda m: self._log_job(job, m),
                 otp_mode=job_otp_mode,
                 referral_resolver=_resolve_ref,
+                proxy_url="",
+                stop_event=self.force_stop_event,
             )
             pre_cookies = snapshot_context_cookies(context) if (cfg.export_noise or cfg.hub_auto_import) else []
             self._log_job(job, f"mã mời {result['invite']} -> chuyển sang Meta")
@@ -1323,6 +1365,10 @@ class Runner:
             remove_redeemed(cfg, job.email)
             with self._counter_lock:
                 self.ok += 1
+                low_m = job.email.lower()
+                self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
+                self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1
+                self._gmail_last_ok[low_m] = time.strftime("%d/%m %H:%M")
             self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
             return ("ok", None, "")
         except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError) as exc:
@@ -1565,6 +1611,8 @@ class Runner:
                     lambda m: self._log_job(job, m),
                     otp_mode=job_otp_mode,
                     referral_resolver=_resolve_ref,
+                    proxy_url=active_proxy,
+                    stop_event=self.force_stop_event,
                 )
                 page = result["page"]
                 pre_cookies = snapshot_context_cookies(context) if (cfg.export_noise or cfg.hub_auto_import) else []
@@ -1610,6 +1658,10 @@ class Runner:
                     self._vpn_uses += 1
                 with self._counter_lock:
                     self.ok += 1
+                    low_m = job.email.lower()
+                    self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
+                    self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1
+                    self._gmail_last_ok[low_m] = time.strftime("%d/%m %H:%M")
                 wg_reusable = True
                 wg_succeeded = True
                 self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
@@ -1645,7 +1697,7 @@ class Runner:
                     )
                 )
                 # Giu nguyen tunnel WireGuard dang song neu loi chi do Muse/OTP/UI (tranh dong/mo lien tuc vuot han muc 180s UDP ProtonVPN)
-                wg_reusable = not is_net_err
+                wg_reusable = not is_net_err and not getattr(exc, "force_new_ip", False)
                 wg_age_gate = ("xac nhan do tuoi" in low_msg) or (
                     isinstance(exc, RescuableGateError) and exc.gate == "age_gate"
                 )
@@ -1670,6 +1722,7 @@ class Runner:
                     (self.wg_pool is not None and len(self.wg_pool.files) > 1)
                     or (self.vpn is not None)
                     or (len(self.proxies) > 1)
+                    or self._has_dynamic_proxies
                 )
                 is_checkpoint = isinstance(exc, RescuableGateError) and exc.gate == "checkpoint"
                 should_retry = rescued or isinstance(exc, (VPNError, WGError)) or (

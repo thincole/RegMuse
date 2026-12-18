@@ -49,6 +49,8 @@ DEFAULTS = {
     "hub_url": "https://hub.aptm.io.vn",
     "hub_api_key": "ThinAPTM",
     "proxy": "",
+    "webshare_api_key": "",
+    "webshare_countries": "ca,jp,tw,hk,au,nz,kr,mx,br,us",
     "vpn_enabled": False,
     "vpn_dir": "ovpn",
     "vpn_selected_files": [],
@@ -64,6 +66,8 @@ DEFAULTS = {
     "wg_shuffle": False,
     "wireproxy_exe": "bin/wireproxy.exe",
     "muse_url": "https://muse.ai/",
+    "muse_http_signup": False,
+    "muse_http_region": "US",
     "meta_contact_url": "https://accountscenter.meta.com/account_overview/contact_points",
     "mail_api_base": "https://mail.aptm.io.vn",
     "mail_admin": "admin@aptm.io.vn",
@@ -130,6 +134,8 @@ class Config:
     hub_url: str = DEFAULTS["hub_url"]
     hub_api_key: str = DEFAULTS["hub_api_key"]
     proxy: str = ""
+    webshare_api_key: str = ""
+    webshare_countries: str = DEFAULTS["webshare_countries"]
     vpn_enabled: bool = False
     vpn_dir: str = DEFAULTS["vpn_dir"]
     vpn_selected_files: list[str] = field(default_factory=list)
@@ -145,6 +151,8 @@ class Config:
     wg_shuffle: bool = False
     wireproxy_exe: str = DEFAULTS["wireproxy_exe"]
     muse_url: str = DEFAULTS["muse_url"]
+    muse_http_signup: bool = DEFAULTS["muse_http_signup"]
+    muse_http_region: str = DEFAULTS["muse_http_region"]
     meta_contact_url: str = DEFAULTS["meta_contact_url"]
     mail_api_base: str = DEFAULTS["mail_api_base"]
     mail_admin: str = DEFAULTS["mail_admin"]
@@ -498,8 +506,11 @@ def write_email_list(path: str, emails: list[str]) -> None:
             fh.write(email + "\n")
 
 
-def prune_expired_rentals(cfg: Config, max_age_sec: int = 86400) -> dict[str, int]:
-    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 24h."""
+RENTAL_MAX_AGE_SECONDS = 2 * 86400
+
+
+def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS) -> dict[str, int]:
+    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 2 ngay (48h)."""
     from gmail94 import parse_gmail94_line
     from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
@@ -547,16 +558,17 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = 86400) -> dict[str, in
             try:
                 with open(dead_path, "a", encoding="utf-8") as fh:
                     for ln in expired_lines:
-                        fh.write(f"{ln} # {stamp} | auto_expired_24h\n")
+                        fh.write(f"{ln} # {stamp} | auto_expired_48h\n")
             except Exception:
                 pass
 
+    og_grace_sec = max(0, int(max_age_sec) - 86400)
     _prune_file(
         cfg.otpgmail_gmail_file,
         "otpgmail_expired.txt",
         parse_otpgmail_line,
-        lambda a: int(getattr(a, "expires_at", 0) or 0) > 0 and now_ts >= int(a.expires_at),
-        lambda a, ln: (setattr(a, "expires_at", now_ts + max_age_sec) or a.to_line())
+        lambda a: int(getattr(a, "expires_at", 0) or 0) > 0 and now_ts >= (int(a.expires_at) + og_grace_sec),
+        lambda a, ln: (setattr(a, "expires_at", now_ts + 86400) or a.to_line())
         if int(getattr(a, "expires_at", 0) or 0) <= 0
         else ln,
         "otpgmail",
@@ -587,7 +599,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = 86400) -> dict[str, in
 def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
     """Tra ve danh sach (email, source) voi source = 'direct' | 'shopmailmmo' | 'gmail94' | 'otpgmail'.
 
-    Tu dong don sach mail thue qua han 24h truoc khi nap.
+    Tu dong don sach mail thue qua han 2 ngay (48h) truoc khi nap.
     Uu tien nhan dien: ShopMailMMO -> 'shopmailmmo'; Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'.
     """
     from gmail94 import parse_gmail94_line
@@ -749,3 +761,62 @@ def append_created(cfg: Config, gmail: str, alias: str, code: str) -> None:
     stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(f"{gmail.lower()}|{alias.lower()}|{code}|{stamp}\n")
+
+
+def read_created_stats(cfg: Config) -> tuple[dict[str, int], dict[str, str]]:
+    """Doc tong so acc da tao va moc thoi gian tao thanh cong gan nhat (dd/MM HH:mm) theo tung Gmail."""
+    path = cfg.abs(cfg.created_file)
+    counts: dict[str, int] = {}
+    last_raw: dict[str, str] = {}
+    if not os.path.isfile(path):
+        return counts, {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "|" not in line:
+                    continue
+                parts = [p.strip() for p in line.split("|")]
+                addr = parts[0].lower()
+                if "@" not in addr:
+                    continue
+                counts[addr] = counts.get(addr, 0) + 1
+                if len(parts) >= 4 and parts[3]:
+                    ts_str = parts[3]
+                    if ts_str > last_raw.get(addr, ""):
+                        last_raw[addr] = ts_str
+    except Exception:
+        pass
+    last_fmt: dict[str, str] = {}
+    for addr, ts_str in last_raw.items():
+        # Chuyen 'YYYY-MM-DD HH:MM:SS' -> 'DD/MM HH:MM'
+        try:
+            st = time.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
+            last_fmt[addr] = time.strftime("%d/%m %H:%M", st)
+        except Exception:
+            last_fmt[addr] = ts_str[:16]
+    return counts, last_fmt
+
+
+def read_created_counts(cfg: Config) -> dict[str, int]:
+    """Dem tong so tai khoan Muse da tao thanh cong theo tung Gmail tu acc_da_tao.txt."""
+    counts, _ = read_created_stats(cfg)
+    return counts
+
+
+def read_rental_timestamps(cfg: Config) -> dict[str, int]:
+    """Tra ve unix timestamp luc thue cua tung mail thue (ShopMailMMO, Gmail94, OtpGmail)."""
+    rented: dict[str, int] = {}
+    for addr, acc in read_otpgmail_accounts(cfg).items():
+        exp = int(getattr(acc, "expires_at", 0) or 0)
+        if exp > 86400:
+            rented[addr] = exp - 86400
+    for addr, acc in read_gmail94_accounts(cfg).items():
+        ts = int(getattr(acc, "created_at", 0) or 0)
+        if ts > 0:
+            rented[addr] = ts
+    for addr, acc in read_shopmailmmo_accounts(cfg).items():
+        ts = int(getattr(acc, "created_at", 0) or 0)
+        if ts > 0:
+            rented[addr] = ts
+    return rented

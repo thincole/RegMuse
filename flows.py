@@ -6,9 +6,11 @@ import random
 import re
 import time
 from typing import Callable
+from urllib.parse import quote
 
 from playwright.sync_api import Locator, Page
 
+from browser import parse_proxy
 from config import Config, append_redeemed, read_redeemed
 from mailbox import Mailbox, MailError, random_alias
 from names import month_label, random_dob, random_name
@@ -21,6 +23,16 @@ Log = Callable[[str], None]
 
 class FlowError(RuntimeError):
     pass
+
+
+class RotateIPError(FlowError):
+    """Gate do IP: phải bỏ tunnel hiện tại rồi thử IP khác."""
+
+    force_new_ip = True
+
+
+class NativeNeedsBrowserError(FlowError):
+    """Trạng thái native auth cần để luồng Playwright xử lý (account picker/login)."""
 
 
 class RescuableGateError(FlowError):
@@ -117,6 +129,16 @@ def wait_text(page: Page, text: str, timeout: float) -> bool:
     while time.time() < deadline:
         if has_text(page, text):
             return True
+        page.wait_for_timeout(450)
+    return False
+
+
+def wait_any_text(page: Page, texts: list[str], timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for text in texts:
+            if has_text(page, text):
+                return True
         page.wait_for_timeout(450)
     return False
 
@@ -593,6 +615,351 @@ def type_otp(page: Page, code: str, log: Log) -> None:
     page.wait_for_timeout(500)
 
 
+def _curl_proxy(proxy_raw: str) -> str | None:
+    """Doi format proxy cua tool (host:port:user:pass) sang URL curl_cffi."""
+    proxy = parse_proxy(proxy_raw)
+    if proxy is None:
+        return None
+    if not (proxy.username or proxy.password):
+        return proxy.server
+    scheme, host = proxy.server.split("://", 1)
+    return f"{scheme}://{quote(proxy.username, safe='')}:{quote(proxy.password, safe='')}@{host}"
+
+
+def complete_muse_flow(
+    page: Page,
+    context,
+    cfg: Config,
+    email: str,
+    log: Log,
+    referral_resolver: Callable[[], str] | None,
+    stage: str,
+    is_new_account: bool = False,
+) -> dict:
+    """Tiep tuc tu man hinh Muse hien tai den khi co ma moi (ca Playwright lan HTTP fallback)."""
+    new_acc_labels = (
+        "Tiếp tục bằng tài khoản mới",
+        "Tạo tài khoản mới",
+        "Continue with a new account",
+        "Continue with new account",
+        "Create a new account",
+        "Create new account",
+    )
+    existing_acc_labels = (
+        "Sử dụng tài khoản có sẵn",
+        "Use existing account",
+        "Tiếp tục",
+        "Continue",
+    )
+    for _mc_round in range(2):
+        if stage != "meta_choice":
+            break
+        logged_choice = False
+        for _ in range(10):
+            clicked_lbl = _click_label_any(page, new_acc_labels)
+            if clicked_lbl:
+                if not logged_choice:
+                    log(f"  + Muse thay TK Meta cu -> chon '{clicked_lbl}'")
+                    logged_choice = True
+            else:
+                clicked_lbl = _click_label_any(page, existing_acc_labels)
+                if clicked_lbl and not logged_choice:
+                    log(f"  + Muse thay TK Meta cu -> bam '{clicked_lbl}'")
+                    logged_choice = True
+            page.wait_for_timeout(1400)
+            stage = muse_stage(page)
+            if stage != "meta_choice":
+                break
+        if stage == "meta_choice":
+            raise FlowError("Khong bam duoc nut chon tai khoan o man chon Tai khoan Meta")
+        stage = wait_muse_stage(page, log, timeout=180)
+        log(f"  + sau chon tai khoan: {stage}")
+
+    if stage == "birthday":
+        is_new_account = True
+        fill_birthday(page, log)
+        page.wait_for_timeout(800)
+        stage = wait_muse_stage(page, log, timeout=240, skip_birthday=True)
+        log(f"  + sau ho so: {stage}")
+
+    if stage == "disclosure":
+        for _ in range(14):
+            stage = muse_stage(page)
+            if stage == "chat":
+                break
+            try:
+                click_text(page, ["Tiếp tục", "Continue"], log, timeout=12_000)
+            except FlowError:
+                stage = muse_stage(page)
+                if stage == "chat":
+                    break
+            # Cho nhanh toi da 2.5s de chuyen sang chat (thoat ngay khi thay chat)
+            for _w in range(5):
+                page.wait_for_timeout(500)
+                stage = muse_stage(page)
+                if stage == "chat":
+                    break
+            if stage == "chat":
+                break
+        else:
+            stage = muse_stage(page)
+        if stage != "chat":
+            for _ in range(30):
+                page.wait_for_timeout(800)
+                stage = muse_stage(page)
+                if stage == "name_modal":
+                    handle_region_name_modal(page, log)
+                    stage = muse_stage(page)
+                if stage == "chat":
+                    break
+
+    handle_region_name_modal(page, log)
+    dismiss_popups(page, log)
+
+    if stage == "name_modal":
+        stage = muse_stage(page)
+
+    if stage != "chat":
+        raise FlowError(f"Khong vao duoc khung chat Muse (dang o: {stage})")
+
+    handle_region_name_modal(page, log)
+    if not page.locator('[aria-label="Mời"]').count():
+        wait_text(page, "Mời", 35)
+        handle_region_name_modal(page, log)
+    click_text(page, ["Mời"], log, timeout=45_000)
+    code = read_invite_code(page, log)
+    log(f"  + ma moi: {code}")
+    redeemed = False
+    ref_code = ""
+    if referral_resolver is not None:
+        try:
+            ref_code = (referral_resolver() or "").strip().upper()
+        except Exception:
+            ref_code = ""
+    if not ref_code:
+        ref_code = (cfg.referral_code or "").strip().upper()
+    if ref_code and ref_code == code.upper():
+        log(f"  ! bo qua quy doi vi ma trung voi chinh tai khoan nay ({ref_code})")
+        ref_code = ""
+    if ref_code:
+        if (not is_new_account) and email.lower() in read_redeemed(cfg):
+            redeemed = True
+            log("  + acc nay da quy doi ma o lan truoc, bo qua")
+        else:
+            try:
+                redeemed = redeem_invite(page, ref_code, log)
+            except Exception as exc:
+                log(f"  ! loi khi quy doi ma: {exc}")
+            if redeemed:
+                append_redeemed(cfg, email)
+            else:
+                shot = save_shot(page, cfg, f"{email}_redeem")
+                if shot:
+                    log(f"  ! chup man hinh buoc quy doi: {shot}")
+    try:
+        states_dir = os.path.join(cfg.abs(cfg.logs_dir), "states")
+        os.makedirs(states_dir, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.@-]+", "_", email)
+        context.storage_state(path=os.path.join(states_dir, f"{safe}.json"))
+    except Exception:
+        pass
+    return {"page": page, "invite": code, "email": email, "redeemed": redeemed}
+
+
+def muse_signup_native(
+    context,
+    cfg: Config,
+    mb: Mailbox,
+    email: str,
+    log: Log,
+    otp_mode: str = "",
+    referral_resolver: Callable[[], str] | None = None,
+    proxy_url: str = "",
+    stop_event=None,
+) -> dict:
+    """Dang ky Muse bang HTTP (curl_cffi), nap cookie vao context cho buoc Meta."""
+    from gmail94 import Gmail94FatalError
+    from muse_native import apply_cookies_to_context, dang_ky
+    from otpgmail import OtpGmailFatalError
+    from shopmailmmo import ShopMailMMOFatalError
+
+    inbox = muse_inbox(cfg, email, otp_mode)
+    since = mb.cursor(inbox)
+    captured_otp_exc: list[BaseException] = []
+
+    def _doc_otp(_address: str, _timeout: float, _stop_event=None) -> str:
+        try:
+            return mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
+        except BaseException as exc:
+            captured_otp_exc.append(exc)
+            raise
+
+    def _resolve_referral() -> str:
+        code = ""
+        if referral_resolver is not None:
+            try:
+                code = (referral_resolver() or "").strip().upper()
+            except Exception:
+                code = ""
+        if not code:
+            code = (cfg.referral_code or "").strip().upper()
+        return code
+
+    day, month, year = random_dob()
+    bday = f"{year:04d}-{month:02d}-{day:02d}"
+    log(f"HTTP Muse: bắt đầu đăng ký {email}")
+    result = dang_ky(
+        email,
+        _doc_otp,
+        region=(getattr(cfg, "muse_http_region", "US") or "US").strip().upper(),
+        proxy=_curl_proxy(proxy_url),
+        bday=bday,
+        cho_otp_giay=float(cfg.otp_timeout_seconds or 120),
+        log=log,
+        stop_event=stop_event,
+        auto_activate=True,
+        auto_lease_vm=True,
+        auto_get_invite=True,
+        auto_redeem=True,
+        ref_code_fn=_resolve_referral,
+        name_fn=random_name,
+    )
+    if captured_otp_exc:
+        orig_exc = captured_otp_exc[-1]
+        if isinstance(orig_exc, (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError)):
+            raise orig_exc
+    if (stop_event is not None and stop_event.is_set()) or result.buoc == "cancelled" or result.ly_do == "dung_boi_nguoi_dung":
+        raise FlowError("Đã dừng ngay")
+    if not result.ok:
+        if captured_otp_exc:
+            raise captured_otp_exc[-1]
+        ly_do = result.ly_do or "khong_ro"
+        detail = {
+            k: result.chi_tiet.get(k)
+            for k in (
+                "status",
+                "resp",
+                "bootstrap_http",
+                "flow_state",
+                "has_muse_account",
+                "ntp_upsell_expected",
+                "confirm_state",
+                "decline_http",
+                "decline_state",
+                "login_flow",
+                "activated",
+            )
+            if result.chi_tiet.get(k) is not None
+        }
+        log(f"  ! HTTP Muse chi tiết: fp={result.fp} buoc={result.buoc} ly_do={ly_do} chi_tiet={detail}")
+        if "need_browser:" in ly_do:
+            raise NativeNeedsBrowserError(ly_do.split("need_browser:", 1)[1] or "unsupported_state")
+        if "account_selection_required" in ly_do:
+            raise NativeNeedsBrowserError("account_selection_required")
+        if result.chi_tiet.get("has_muse_account") and "state=none" in ly_do.lower():
+            raise NativeNeedsBrowserError("existing_muse_account")
+        low_err = ly_do.lower()
+        if any(k in low_err for k in ("timed out", "timeout", "curl: (28)", "err_timed_out")):
+            raise FlowError(f"HTTP Muse lỗi mạng (err_timed_out - err_network): {ly_do}")
+        if any(
+            k in low_err
+            for k in (
+                "connection",
+                "curl: (7)",
+                "curl: (35)",
+                "curl: (56)",
+                "proxy",
+                "tunnel",
+                "err_network",
+                "err_connection",
+            )
+        ):
+            raise FlowError(f"HTTP Muse lỗi mạng (err_connection - err_network): {ly_do}")
+        if "registrationBlocked" in ly_do:
+            raise RotateIPError(
+                "Muse báo: Bạn hiện không thể tạo tài khoản mới "
+                "(HTTP registrationBlocked - khong the tao tai khoan)"
+            )
+        if "checkpoint" in ly_do.lower():
+            raise RotateIPError(
+                "Meta bắt xác nhận người thật (HTTP checkpoint - nguoi that)"
+            )
+        raise FlowError(f"HTTP Muse lỗi bước {result.buoc}: {ly_do}")
+    if not result.invite_code:
+        detail = (
+            result.chi_tiet.get("activate_err")
+            or result.chi_tiet.get("invite_err")
+            or result.ly_do
+            or "khong_lay_duoc_ma_moi"
+        )
+        missing_detail = {
+            k: result.chi_tiet.get(k)
+            for k in (
+                "status",
+                "flow_state",
+                "has_muse_account",
+                "ntp_upsell_expected",
+                "confirm_state",
+                "decline_http",
+                "decline_state",
+                "login_flow",
+                "activated",
+                "checkpoint",
+                "checkpoint_url",
+                "activate_err",
+                "invite_err",
+            )
+            if result.chi_tiet.get(k) is not None
+        }
+        log(f"  ! HTTP Muse chi tiết: fp={result.fp} buoc={result.buoc} ly_do={detail} chi_tiet={missing_detail}")
+        if result.cookies.get("hatch_sess"):
+            log("  ! HTTP Muse chưa kích hoạt được -> đưa phiên sang Chrome để hoàn tất")
+            added = apply_cookies_to_context(context, result.cookie_list, log=log)
+            if added <= 0:
+                raise FlowError("HTTP Muse không nạp được cookie vào trình duyệt cho bước kích hoạt")
+            page = context.new_page()
+            page.set_default_timeout(45_000)
+            goto(page, cfg.muse_url, log)
+            stage = wait_muse_stage(page, log, timeout=120)
+            log(f"  + HTTP→Chrome vào màn hình: {stage}")
+            is_new = not bool(result.chi_tiet.get("login_flow"))
+            return complete_muse_flow(
+                page,
+                context,
+                cfg,
+                email,
+                log,
+                referral_resolver,
+                stage,
+                is_new_account=is_new,
+            )
+        raise FlowError(f"HTTP Muse không lấy được mã mời: {detail}")
+
+    added = apply_cookies_to_context(context, result.cookie_list, log=log)
+    if added <= 0:
+        raise FlowError("HTTP Muse không nạp được cookie vào trình duyệt")
+
+    if result.redeemed:
+        append_redeemed(cfg, email)
+
+    try:
+        states_dir = os.path.join(cfg.abs(cfg.logs_dir), "states")
+        os.makedirs(states_dir, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.@-]+", "_", email)
+        context.storage_state(path=os.path.join(states_dir, f"{safe}.json"))
+    except Exception:
+        pass
+
+    log(f"  + HTTP Muse xong: mã mời {result.invite_code}, quy đổi={'có' if result.redeemed else 'không'}")
+    page = context.new_page()
+    return {
+        "page": page,
+        "invite": result.invite_code,
+        "email": email,
+        "redeemed": bool(result.redeemed),
+    }
+
+
 def muse_signup(
     context,
     cfg: Config,
@@ -602,8 +969,25 @@ def muse_signup(
     log: Log,
     otp_mode: str = "",
     referral_resolver: Callable[[], str] | None = None,
+    proxy_url: str = "",
+    stop_event=None,
 ) -> dict:
     """Dang ky (hoac dang nhap) Muse bang email, tra ve ma moi."""
+    if getattr(cfg, "muse_http_signup", False):
+        try:
+            return muse_signup_native(
+                context,
+                cfg,
+                mb,
+                email,
+                log,
+                otp_mode=otp_mode,
+                referral_resolver=referral_resolver,
+                proxy_url=proxy_url,
+                stop_event=stop_event,
+            )
+        except NativeNeedsBrowserError as exc:
+            log(f"  ! HTTP Muse cần Chrome cho bước {exc} -> chuyển sang luồng Playwright")
     page = context.new_page()
     page.set_default_timeout(45_000)
     goto(page, cfg.muse_url, log)
@@ -776,150 +1160,54 @@ def muse_signup(
             raise FlowError("Muse không nhận mã OTP")
     log(f"  + muse vao man hinh: {stage}")
 
-    new_acc_labels = (
-        "Tiếp tục bằng tài khoản mới",
-        "Tạo tài khoản mới",
-        "Continue with a new account",
-        "Continue with new account",
-        "Create a new account",
-        "Create new account",
+    return complete_muse_flow(
+        page,
+        context,
+        cfg,
+        email,
+        log,
+        referral_resolver,
+        stage,
     )
-    existing_acc_labels = (
-        "Sử dụng tài khoản có sẵn",
-        "Use existing account",
-        "Tiếp tục",
-        "Continue",
-    )
-    for _mc_round in range(2):
-        if stage != "meta_choice":
-            break
-        logged_choice = False
-        for _ in range(10):
-            clicked_lbl = _click_label_any(page, new_acc_labels)
-            if clicked_lbl:
-                if not logged_choice:
-                    log(f"  + Muse thay TK Meta cu -> chon '{clicked_lbl}'")
-                    logged_choice = True
-            else:
-                clicked_lbl = _click_label_any(page, existing_acc_labels)
-                if clicked_lbl and not logged_choice:
-                    log(f"  + Muse thay TK Meta cu -> bam '{clicked_lbl}'")
-                    logged_choice = True
-            page.wait_for_timeout(1400)
-            stage = muse_stage(page)
-            if stage != "meta_choice":
-                break
-        if stage == "meta_choice":
-            raise FlowError("Khong bam duoc nut chon tai khoan o man chon Tai khoan Meta")
-        stage = wait_muse_stage(page, log, timeout=180)
-        log(f"  + sau chon tai khoan: {stage}")
-
-    is_new_account = False
-    if stage == "birthday":
-        is_new_account = True
-        fill_birthday(page, log)
-        page.wait_for_timeout(800)
-        stage = wait_muse_stage(page, log, timeout=240, skip_birthday=True)
-        log(f"  + sau ho so: {stage}")
-
-    if stage == "disclosure":
-        for _ in range(14):
-            stage = muse_stage(page)
-            if stage == "chat":
-                break
-            try:
-                click_text(page, ["Tiếp tục", "Continue"], log, timeout=12_000)
-            except FlowError:
-                stage = muse_stage(page)
-                if stage == "chat":
-                    break
-            # Cho nhanh toi da 2.5s de chuyen sang chat (thoat ngay khi thay chat)
-            for _w in range(5):
-                page.wait_for_timeout(500)
-                stage = muse_stage(page)
-                if stage == "chat":
-                    break
-            if stage == "chat":
-                break
-        else:
-            stage = muse_stage(page)
-        if stage != "chat":
-            for _ in range(30):
-                page.wait_for_timeout(800)
-                stage = muse_stage(page)
-                if stage == "name_modal":
-                    handle_region_name_modal(page, log)
-                    stage = muse_stage(page)
-                if stage == "chat":
-                    break
-
-    handle_region_name_modal(page, log)
-    dismiss_popups(page, log)
-
-    if stage == "name_modal":
-        stage = muse_stage(page)
-
-    if stage != "chat":
-        raise FlowError(f"Khong vao duoc khung chat Muse (dang o: {stage})")
-
-    handle_region_name_modal(page, log)
-    if not page.locator('[aria-label="Mời"]').count():
-        wait_text(page, "Mời", 35)
-        handle_region_name_modal(page, log)
-    click_text(page, ["Mời"], log, timeout=45_000)
-    code = read_invite_code(page, log)
-    log(f"  + ma moi: {code}")
-    redeemed = False
-    ref_code = ""
-    if referral_resolver is not None:
-        try:
-            ref_code = (referral_resolver() or "").strip().upper()
-        except Exception:
-            ref_code = ""
-    if not ref_code:
-        ref_code = (cfg.referral_code or "").strip().upper()
-    if ref_code and ref_code == code.upper():
-        log(f"  ! bo qua quy doi vi ma trung voi chinh tai khoan nay ({ref_code})")
-        ref_code = ""
-    if ref_code:
-        if (not is_new_account) and email.lower() in read_redeemed(cfg):
-            redeemed = True
-            log("  + acc nay da quy doi ma o lan truoc, bo qua")
-        else:
-            try:
-                redeemed = redeem_invite(page, ref_code, log)
-            except Exception as exc:
-                log(f"  ! loi khi quy doi ma: {exc}")
-            if redeemed:
-                append_redeemed(cfg, email)
-            else:
-                shot = save_shot(page, cfg, f"{email}_redeem")
-                if shot:
-                    log(f"  ! chup man hinh buoc quy doi: {shot}")
-    try:
-        states_dir = os.path.join(cfg.abs(cfg.logs_dir), "states")
-        os.makedirs(states_dir, exist_ok=True)
-        safe = re.sub(r"[^A-Za-z0-9_.@-]+", "_", email)
-        context.storage_state(path=os.path.join(states_dir, f"{safe}.json"))
-    except Exception:
-        pass
-    return {"page": page, "invite": code, "email": email, "redeemed": redeemed}
 
 
 # ---------------------------------------------------------------- meta
-META_EDIT_LINK = ["Thêm hoặc chỉnh sửa thông tin liên hệ", "Add or edit contact info"]
-META_ADD_NEW = ["Thêm thông tin liên hệ mới", "Add new contact info"]
-META_ADD_EMAIL = ["Thêm email", "Add email"]
-META_NEXT = ["Tiếp", "Next"]
-META_DELETE_EMAIL = ["Xóa email", "Delete email"]
-META_DELETE_OK = ["Xóa", "Delete"]
+META_EDIT_LINK = [
+    "Thêm hoặc chỉnh sửa thông tin liên hệ",
+    "Add or edit contact info",
+    "Add or edit contact information",
+    "Edit contact info",
+]
+META_ADD_NEW = [
+    "Thêm thông tin liên hệ mới",
+    "Add new contact info",
+    "Add new contact information",
+]
+META_ADD_EMAIL = [
+    "Thêm email",
+    "Thêm địa chỉ email",
+    "Add email",
+    "Add email address",
+    "Add an email",
+    "Add an email address",
+]
+META_NEXT = ["Tiếp", "Next", "Continue", "Tiếp tục", "Xác nhận", "Confirm"]
+META_DELETE_EMAIL = [
+    "Xóa email",
+    "Xóa địa chỉ email",
+    "Delete email",
+    "Delete email address",
+    "Remove email",
+    "Remove email address",
+]
+META_DELETE_OK = ["Xóa", "Delete", "Remove"]
 META_MANAGE_TITLE = "Thông tin liên hệ"
 
 
 def open_contact_editor(page: Page, log: Log) -> None:
     """Mo danh sach thong tin lien he (co the phai bam link 2 lan qua dialog mac dinh)."""
     accept_meta_cookies(page, log)
-    wait_text(page, META_MANAGE_TITLE, 60)
+    wait_any_text(page, [META_MANAGE_TITLE, "Contact info", "Contact points"], 60)
     accept_meta_cookies(page, log)
     click_text(page, META_EDIT_LINK, log, timeout=45_000)
     page.wait_for_timeout(600)
@@ -931,7 +1219,7 @@ def open_contact_editor(page: Page, log: Log) -> None:
         except FlowError:
             break
         page.wait_for_timeout(700)
-    if not wait_text(page, "Thêm thông tin liên hệ mới", 8):
+    if not wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 8):
         raise FlowError("Không mở được danh sách thông tin liên hệ")
 
 
@@ -962,6 +1250,8 @@ def add_alias_email(page: Page, cfg: Config, mb: Mailbox, alias: str, log: Log) 
     while time.time() < done_deadline:
         low = _body_lower(page)
         if "đã thêm" in low or "added" in low or "thông tin liên hệ mặc định" in low or "thêm thông tin liên hệ mới" in low:
+            break
+        if "default contact" in low or "add new contact info" in low:
             break
         if page.locator("input[type=text]").count() == 0:
             page.wait_for_timeout(600)
@@ -1012,10 +1302,10 @@ def click_visible_text(page: Page, text: str, log: Log, timeout: int = 15_000) -
 
 
 def delete_original_email(page: Page, contact_url: str, email: str, log: Log) -> None:
-    if not wait_text(page, "Thêm thông tin liên hệ mới", 1.5):
+    if not wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 1.5):
         # Meta thuong nhay ve Trang chu sau khi them email -> mo lai trang lien he
         goto(page, contact_url, log)
-        wait_text(page, "Thông tin liên hệ mặc định", 60)
+        wait_any_text(page, ["Thông tin liên hệ mặc định", "Default contact"], 60)
         open_contact_editor(page, log)
     page.wait_for_timeout(500)
     if page.get_by_text(email, exact=True).count() == 0:
@@ -1026,7 +1316,7 @@ def delete_original_email(page: Page, contact_url: str, email: str, log: Log) ->
     page.wait_for_timeout(600)
     click_text(page, META_DELETE_EMAIL, log, timeout=30_000)
     page.wait_for_timeout(500)
-    if not wait_text(page, "Xóa email?", 15) and not wait_text(page, "Delete email?", 2):
+    if not wait_any_text(page, ["Xóa email?", "Delete email?"], 15):
         log("  ! khong thay hop thoai xac nhan xoa")
     ok = page.get_by_role("button", name="Xóa", exact=True)
     clicked = False
@@ -1045,10 +1335,10 @@ def delete_original_email(page: Page, contact_url: str, email: str, log: Log) ->
     del_deadline = time.time() + 9.0
     while time.time() < del_deadline:
         low = _body_lower(page)
-        if email.lower() not in low or "thông tin liên hệ mặc định" in low:
+        if email.lower() not in low or "thông tin liên hệ mặc định" in low or "default contact" in low:
             break
         page.wait_for_timeout(500)
-    if has_text(page, email) and not has_text(page, "Thông tin liên hệ mặc định"):
+    if has_text(page, email) and not has_text(page, "Thông tin liên hệ mặc định") and not has_text(page, "Default contact"):
         log("  ! can kiem tra lai danh sach lien he")
 
 
@@ -1058,9 +1348,9 @@ def meta_swap_email(context, cfg: Config, mb: Mailbox, email: str, alias: str, l
     goto(page, cfg.meta_contact_url, log)
     page.wait_for_timeout(600)
     accept_meta_cookies(page, log)
-    if not wait_text(page, "Tài khoản Meta", login_timeout):
+    if not wait_any_text(page, ["Tài khoản Meta", "Meta Account"], login_timeout):
         accept_meta_cookies(page, log)
-        if not wait_text(page, "Tài khoản Meta", min(15, login_timeout)):
+        if not wait_any_text(page, ["Tài khoản Meta", "Meta Account"], min(15, login_timeout)):
             raise FlowError("Khong dang nhap duoc Accounts Center")
     page.wait_for_timeout(500)
     try:
@@ -1076,7 +1366,7 @@ def meta_swap_email(context, cfg: Config, mb: Mailbox, email: str, alias: str, l
         add_alias_email(page, cfg, mb, alias, log)
     log("  + quay lai trang thong tin lien he")
     goto(page, cfg.meta_contact_url, log)
-    wait_text(page, "Thông tin liên hệ mặc định", 60)
+    wait_any_text(page, ["Thông tin liên hệ mặc định", "Default contact"], 60)
     page.wait_for_timeout(500)
     ensure_default(page, alias, log)
     delete_original_email(page, cfg.meta_contact_url, email, log)
@@ -1085,9 +1375,9 @@ def meta_swap_email(context, cfg: Config, mb: Mailbox, email: str, alias: str, l
     page.wait_for_timeout(800)
     still_there = False
     try:
-        if not wait_text(page, "Thêm thông tin liên hệ mới", 2):
+        if not wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 2):
             click_text(page, META_EDIT_LINK, log, timeout=12_000)
-            wait_text(page, "Thêm thông tin liên hệ mới", 6)
+            wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 6)
         still_there = page.get_by_text(email, exact=True).count() > 0
     except Exception:
         still_there = False

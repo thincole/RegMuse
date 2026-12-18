@@ -1,4 +1,5 @@
 playwright>=1.49
 requests>=2.31
+curl_cffi>=0.7
 gspread>=6.0
 google-auth>=2.30

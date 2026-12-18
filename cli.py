@@ -42,6 +42,8 @@ def main() -> int:
     parser.add_argument("--proxy", default="", help="proxy cho luong dau tien")
     parser.add_argument("--code", default="", help="ma gioi thieu can quy doi")
     parser.add_argument("--auto-invite", action="store_true", help="tu lay ma moi cua dong phia tren tren Sheet/CSV")
+    parser.add_argument("--muse-http", action="store_true", help="dung HTTP API cho buoc dang ky Muse (khong Chrome)")
+    parser.add_argument("--no-muse-http", action="store_true", help="dung Playwright cho buoc dang ky Muse")
     parser.add_argument("--no-block-media", action="store_true", help="tat che do chan anh/video/font cua Chrome")
     parser.add_argument("--no-export-noise", action="store_true", help="khong xuat cookie Noise sau khi reg")
     parser.add_argument("--no-warmup-vm", action="store_true", help="khong goi /api/session kich nong VM")
@@ -106,6 +108,10 @@ def main() -> int:
         cfg.referral_code = args.code.strip().upper()
     if args.auto_invite:
         cfg.auto_invite = True
+    if args.muse_http:
+        cfg.muse_http_signup = True
+    if args.no_muse_http:
+        cfg.muse_http_signup = False
     if args.no_block_media:
         cfg.block_media = False
     if args.no_export_noise:

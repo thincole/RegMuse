@@ -449,6 +449,9 @@ class WireGuardPool:
             ]
         if live_candidates:
             best = min(live_candidates, key=lambda cp: (self._refs.get(cp, 0), self._last_used.get(cp, 0.0)))
+            # Neu cac tunnel khac van dang bat tay (_starting) ma tunnel nay da co >=2 luong -> cho vai giay de chia deu x2/tunnel, tranh don x10 vao 1 IP
+            if self._starting and self._refs.get(best, 0) >= 2:
+                return "", None, evict
             self._refs[best] = self._refs.get(best, 0) + 1
             self._last_used[best] = time.time()
             return best, self._tunnels[best], evict

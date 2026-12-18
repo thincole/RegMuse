@@ -10,7 +10,7 @@ lên **Google Sheet** (STT / Muse / Mã Mời / Status) và file `ket_qua.csv`.
 Cai_Dat.bat
 ```
 
-Script cài `playwright`, `requests`, `gspread`, `google-auth` và tải Chromium.
+Script cài `playwright`, `requests`, `curl_cffi`, `gspread`, `google-auth` và tải Chromium.
 Nếu máy đã có sẵn thì bỏ qua được.
 
 ## 2. Chuẩn bị
@@ -46,10 +46,26 @@ Mở `Chay_Tool.bat`, điền:
   domain alias `aptm.io.vn`.
 - **Mã giới thiệu quy đổi**: mã của tài khoản chính (ví dụ `BE5FGM`) — mỗi tài khoản mới
   sẽ tự nhập mã này ở bước 6 để nhận 1B token. Để trống nếu chạy kiểu không quy đổi.
+- **Muse HTTP (đăng ký)**: bật để đăng ký Muse, xác thực OTP, nhận mã mời và
+  quy đổi mã bằng HTTP API (`curl_cffi`) thay cho form Chrome. Chrome/Playwright vẫn
+  được dùng cho bước đổi email trên Meta Accounts Center và xuất Noise. Khi gặp
+  `registrationBlocked`, tool tự bỏ tunnel WireGuard hiện tại và thử IP khác. Tài khoản
+  có sẵn Meta account (trạng thái `ntp_upsell`/`account_selection_required`) được xử lý
+  bằng bước `decline-ntp-upsell`; `confirm-otp` trả `auth_meta_session` không có
+  `registration_state` (đăng nhập tài khoản đã tồn tại) được chốt bằng `hatch_sess` rồi
+  chạy tiếp accept-tos/invite, không đẩy sang Chrome. Nếu HTTP đã có `hatch_sess` nhưng
+  kẹt kích hoạt (`accept-tos` 403/checkpoint, không lấy được mã mời), tool nạp cookie
+  HTTP vào Chrome và tự hoàn tất bước kích hoạt bằng Playwright. Trạng thái native chưa
+  hỗ trợ khác sẽ tự chuyển sang luồng Playwright thay vì báo lỗi. Hiện mặc định **tắt**;
+  bật bằng checkbox hoặc CLI `--muse-http`, tắt bằng `--no-muse-http`.
 
 Bấm **LƯU CẤU HÌNH** rồi **BẮT ĐẦU**.
 
 ## 4. Luồng chạy từng tài khoản
+
+Khi bật **Muse HTTP**, bước 1–6 chạy qua API native của Muse (bootstrap/restart, OTP,
+register-completion, accept-tos, lease-vm, invite, redeem); bước 7–12 vẫn dùng Chrome
+để đổi email Meta và xuất Noise.
 
 1. Mở `muse.ai`, nhập gmail trong `gmail.txt`.
 2. Lấy mã 6 số từ hòm `admin@aptm.io.vn` (do gmail chuyển tiếp về), điền vào muse.ai.
@@ -99,6 +115,8 @@ python cli.py --accounts 1 --show --gmail-file gmail2.txt
 | Không thấy mail OTP | Gmail chưa chuyển tiếp về `admin@aptm.io.vn`, hoặc thư nằm trong Spam của admin |
 | `Không đăng nhập được Accounts Center` | Phiên Muse chưa kịp đồng bộ; xem ảnh lỗi trong `logs/shots/` |
 | `Meta bắt xác nhận người thật (captcha)` | IP/proxy bị đánh dấu. Đổi proxy sạch (residential) hoặc dùng IP máy khác rồi chạy lại |
+| `Checkpoint required` rồi hiện trang tải ảnh selfie | Acc đã tồn tại nhưng bị Meta bắt xác minh danh tính. Không tự động vượt được; thay bằng Gmail mới hoặc xử lý xác minh thủ công |
+| HTTP Muse báo `accept-tos HTTP 403 {'error': 'Forbidden'}` hoặc `registrationBlocked` khi tạo acc mới | Meta chặn kích hoạt/tạo bằng phiên HTTP. Tool tự đưa phiên `hatch_sess` sang Chrome để hoàn tất kích hoạt; `registrationBlocked` vẫn đổi IP. Nếu Chrome gặp `age_gate` (xác minh tuổi) thì acc đó cần giấy tờ/thẻ/liên kết Facebook-Instagram — không tự vượt được |
 | `Meta bắt xác nhận độ tuổi (giấy tờ/thẻ)` | Acc đó bị Meta gắn cờ tuổi, không tự động được. Bỏ gmail đó hoặc vào tay xác minh bằng giấy tờ/thẻ |
 | `Bạn hiện không thể tạo tài khoản mới` | Meta chặn tạo tài khoản từ IP/domain đó. Đổi proxy + dùng gmail thật |
 | Sheet lỗi `PERMISSION_DENIED` | Chưa share sheet cho email trong file JSON (quyền Sửa) |
@@ -112,6 +130,7 @@ main.py      giao diện Tkinter
 cli.py       chạy dòng lệnh
 runner.py    chia luồng, điều phối từng tài khoản
 flows.py     thao tác muse.ai + accountscenter.meta.com
+muse_native.py  đăng ký Muse + OTP + invite/redeem qua HTTP (curl_cffi)
 browser.py   Playwright, proxy, context riêng từng tài khoản
 mailbox.py   đọc OTP từ aptm.io.vn
 sheet.py     ghi Google Sheet + CSV

@@ -24,9 +24,12 @@ from config import (
     load_all_gmail_entries,
     load_config,
     prune_expired_rentals,
+    read_created_counts,
+    read_created_stats,
     read_gmail94_accounts,
     read_otpgmail_accounts,
     read_redeemed,
+    read_rental_timestamps,
     read_shopmailmmo_accounts,
     read_used,
     save_config,
@@ -38,6 +41,7 @@ from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
 from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
 from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
+from webshare import WebshareClient, WebshareError, is_dynamic_proxy
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files
 
 APP_TITLE = "Reg Muse Acc - Trình đăng ký tài khoản Muse"
@@ -59,6 +63,10 @@ class App:
         self.gmail_vars: list[tuple[str, tk.BooleanVar]] = []
         self.gmail_sources: dict[str, str] = {}
         self.gmail_status: dict[str, str] = {}
+        self.gmail_count_labels: dict[str, tk.Label] = {}
+        self.gmail_last_ok_labels: dict[str, tk.Label] = {}
+        self.gmail_rented_labels: dict[str, tk.Label] = {}
+        self._gmail_empty_label: ttk.Label | None = None
         self.vpn_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
         root.title(APP_TITLE)
@@ -104,6 +112,8 @@ class App:
         self.var_headless = tk.BooleanVar(value=False)
         self.var_block_media = tk.BooleanVar(value=True)
         self.var_export_noise = tk.BooleanVar(value=True)
+        self.var_muse_http = tk.BooleanVar(value=False)
+        self.var_muse_http_region = tk.StringVar(value="US")
 
         self._file_row(left, 0, "File gmail:", self.var_gmail, self._pick_gmail)
 
@@ -129,14 +139,32 @@ class App:
         self.btn_proxy_filter = ttk.Button(proxy_head, text="Nạp & lọc file", width=13, command=self._load_and_filter_proxy_file)
         self.btn_proxy_filter.pack(side="right")
         self.txt_proxy = tk.Text(left, height=3, width=52, font=("Consolas", 9), relief="solid", borderwidth=1)
-        self.txt_proxy.grid(row=4, column=0, columnspan=3, sticky="we", pady=(0, 6))
+        self.txt_proxy.grid(row=4, column=0, columnspan=3, sticky="we", pady=(0, 4))
         self.txt_proxy.bind("<KeyRelease>", lambda _e: self._refresh_proxy_count())
 
+        self.var_ws_key = tk.StringVar()
+        self.var_ws_show = tk.BooleanVar(value=False)
+        ws_row = ttk.Frame(left)
+        ws_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=(0, 4))
+        ttk.Label(ws_row, text="Webshare Key:", foreground="#0f766e").pack(side="left")
+        self.ent_ws_key = ttk.Entry(ws_row, textvariable=self.var_ws_key, show="*", width=22)
+        self.ent_ws_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        ttk.Checkbutton(ws_row, text="Hiện", variable=self.var_ws_show, command=self._toggle_webshare_key).pack(
+            side="left", padx=(0, 4)
+        )
+        self.btn_ws_check = ttk.Button(ws_row, text="Check GB", width=9, command=self._check_webshare)
+        self.btn_ws_check.pack(side="left", padx=(0, 4))
+        self.btn_ws_load = ttk.Button(ws_row, text="Nạp Webshare", width=13, command=self._load_webshare_proxy)
+        self.btn_ws_load.pack(side="left")
+
         chk_row = ttk.Frame(left)
-        chk_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=(4, 0))
+        chk_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=(2, 0))
         ttk.Checkbutton(chk_row, text="Ẩn Chrome", variable=self.var_headless).pack(side="left")
         ttk.Checkbutton(chk_row, text="Chrome nhẹ (chặn ảnh/video)", variable=self.var_block_media).pack(side="left", padx=(10, 0))
         ttk.Checkbutton(chk_row, text="Xuất Noise (+kích VM)", variable=self.var_export_noise).pack(side="left", padx=(10, 0))
+        ttk.Checkbutton(chk_row, text="Muse HTTP (đăng ký)", variable=self.var_muse_http).pack(side="left", padx=(10, 4))
+        ttk.Label(chk_row, text="Vùng:").pack(side="left")
+        ttk.Entry(chk_row, textvariable=self.var_muse_http_region, width=4).pack(side="left", padx=(3, 0))
         left.columnconfigure(1, weight=1)
 
         self.var_sheet_id = tk.StringVar()
@@ -493,6 +521,14 @@ class App:
         ent_g_from.bind("<Return>", lambda _e: self._select_gmail_range())
         ent_g_to.bind("<Return>", lambda _e: self._select_gmail_range())
 
+        g_hdr = ttk.Frame(gmail_frame)
+        g_hdr.pack(fill="x", pady=(0, 2))
+        ttk.Label(g_hdr, text="Tài khoản Gmail", font=("Segoe UI", 8, "bold"), foreground="#475569").pack(side="left", padx=(4, 0))
+        ttk.Label(g_hdr, text="Nguồn", font=("Segoe UI", 8, "bold"), foreground="#475569", width=10, anchor="center").pack(side="right", padx=(2, 18))
+        ttk.Label(g_hdr, text="Đã tạo", font=("Segoe UI", 8, "bold"), foreground="#0f766e", width=10, anchor="e").pack(side="right", padx=(4, 4))
+        ttk.Label(g_hdr, text="OK gần nhất", font=("Segoe UI", 8, "bold"), foreground="#0369a1", width=11, anchor="center").pack(side="right", padx=(4, 4))
+        ttk.Label(g_hdr, text="Ngày thuê", font=("Segoe UI", 8, "bold"), foreground="#475569", width=11, anchor="center").pack(side="right", padx=(4, 4))
+
         g_body = ttk.Frame(gmail_frame)
         g_body.pack(fill="both", expand=True)
         self.gmail_canvas = tk.Canvas(g_body, highlightthickness=0, borderwidth=0)
@@ -550,8 +586,11 @@ class App:
         self.var_headless.set(bool(cfg.headless))
         self.var_block_media.set(bool(cfg.block_media))
         self.var_export_noise.set(bool(cfg.export_noise))
+        self.var_muse_http.set(bool(getattr(cfg, "muse_http_signup", False)))
+        self.var_muse_http_region.set((getattr(cfg, "muse_http_region", "US") or "US").strip().upper()[:2] or "US")
         self.txt_proxy.delete("1.0", "end")
         self.txt_proxy.insert("1.0", cfg.proxy or "")
+        self.var_ws_key.set(cfg.webshare_api_key or "")
         self.var_sheet_id.set(cfg.sheet_id)
         self.var_sheet_name.set(cfg.sheet_name)
         self.var_sheet_json.set(cfg.sheet_json)
@@ -618,7 +657,11 @@ class App:
         cfg.headless = bool(self.var_headless.get())
         cfg.block_media = bool(self.var_block_media.get())
         cfg.export_noise = bool(self.var_export_noise.get())
+        cfg.muse_http_signup = bool(self.var_muse_http.get())
+        reg_raw = (self.var_muse_http_region.get() or "US").strip().upper()
+        cfg.muse_http_region = reg_raw[:2] if len(reg_raw) >= 2 and reg_raw[:2].isalpha() else "US"
         cfg.proxy = self.txt_proxy.get("1.0", "end").strip()
+        cfg.webshare_api_key = self.var_ws_key.get().strip()
         cfg.sheet_id = self.var_sheet_id.get().strip()
         cfg.sheet_name = self.var_sheet_name.get().strip() or "Sheet1"
         cfg.sheet_json = self.var_sheet_json.get().strip()
@@ -724,6 +767,127 @@ class App:
         else:
             self._log(f"[APTM] {email} đọc OTP forward qua {self.cfg.mail_admin}.")
 
+    @staticmethod
+    def _format_gmail_count_badge(total_cnt: int, sess_cnt: int = 0) -> tuple[str, str, tuple]:
+        if total_cnt <= 0:
+            return "0 acc", "#94a3b8", ("Segoe UI", 8)
+        if sess_cnt > 0 and total_cnt > sess_cnt:
+            txt = f"{total_cnt} acc (+{sess_cnt})"
+        else:
+            txt = f"{total_cnt} acc"
+        return txt, "#15803d", ("Segoe UI", 8, "bold")
+
+    @staticmethod
+    def _format_ts_short(ts: int) -> str:
+        if not ts or int(ts) <= 0:
+            return "-"
+        try:
+            return time.strftime("%d/%m %H:%M", time.localtime(int(ts)))
+        except Exception:
+            return "-"
+
+    def _append_gmail_row(
+        self,
+        idx: int,
+        email: str,
+        src: str,
+        checked: bool,
+        used: set[str],
+        redeemed: set[str],
+        total_cnt: int = 0,
+        sess_cnt: int = 0,
+        rented_ts: int = 0,
+        last_ok_str: str = "",
+    ) -> None:
+        if self._gmail_empty_label is not None:
+            try:
+                self._gmail_empty_label.destroy()
+            except Exception:
+                pass
+            self._gmail_empty_label = None
+        self.gmail_sources[email] = src
+        var = tk.BooleanVar(value=checked)
+        tags: list[str] = []
+        if email in used:
+            tags.append("đã dùng")
+        if email in redeemed:
+            tags.append("đã quy đổi")
+        if email in self.gmail_status:
+            tags.append(self.gmail_status[email])
+        label = f"{idx}. {email}" + (f"  [{', '.join(tags)}]" if tags else "")
+
+        row = ttk.Frame(self.gmail_inner)
+        row.pack(anchor="w", fill="x", padx=2, pady=1)
+        cb = ttk.Checkbutton(
+            row,
+            text=label,
+            variable=var,
+            command=lambda: self._update_gmail_count(sync_accounts=True),
+        )
+        cb.pack(side="left", fill="x", expand=True)
+
+        if src == "shopmailmmo":
+            b_txt, b_bg, b_fg, b_abg = "ShopMMO", "#ccfbf1", "#0f766e", "#99f6e4"
+        elif src == "gmail94":
+            b_txt, b_bg, b_fg, b_abg = "Gmail94", "#e0f2fe", "#0284c7", "#bae6fd"
+        elif src == "otpgmail":
+            b_txt, b_bg, b_fg, b_abg = "OtpGmail", "#f3e8ff", "#7c3aed", "#e9d5ff"
+        else:
+            b_txt, b_bg, b_fg, b_abg = "Thật→aptm", "#fef3c7", "#b45309", "#fde68a"
+        badge = tk.Button(
+            row,
+            text=b_txt,
+            font=("Segoe UI", 7, "bold"),
+            bg=b_bg,
+            fg=b_fg,
+            activebackground=b_abg,
+            relief="flat",
+            width=9,
+            padx=3,
+            pady=0,
+            cursor="hand2",
+            command=lambda e=email: self._toggle_gmail_source(e),
+        )
+        badge.pack(side="right", padx=(4, 2))
+
+        cnt_txt, cnt_fg, cnt_font = self._format_gmail_count_badge(total_cnt, sess_cnt)
+        lbl_cnt = tk.Label(
+            row,
+            text=cnt_txt,
+            font=cnt_font,
+            fg=cnt_fg,
+            width=10,
+            anchor="e",
+        )
+        lbl_cnt.pack(side="right", padx=(4, 4))
+
+        ok_txt = last_ok_str or "-"
+        lbl_last_ok = tk.Label(
+            row,
+            text=ok_txt,
+            font=("Segoe UI", 8),
+            fg="#0369a1" if last_ok_str else "#94a3b8",
+            width=11,
+            anchor="center",
+        )
+        lbl_last_ok.pack(side="right", padx=(4, 4))
+
+        rent_txt = self._format_ts_short(rented_ts)
+        lbl_rented = tk.Label(
+            row,
+            text=rent_txt,
+            font=("Segoe UI", 8),
+            fg="#475569" if rented_ts > 0 else "#94a3b8",
+            width=11,
+            anchor="center",
+        )
+        lbl_rented.pack(side="right", padx=(4, 4))
+
+        self.gmail_count_labels[email] = lbl_cnt
+        self.gmail_last_ok_labels[email] = lbl_last_ok
+        self.gmail_rented_labels[email] = lbl_rented
+        self.gmail_vars.append((email, var))
+
     def _load_gmail_list(
         self,
         preserve_selection: bool = False,
@@ -736,6 +900,10 @@ class App:
             child.destroy()
         self.gmail_vars.clear()
         self.gmail_sources.clear()
+        self.gmail_count_labels.clear()
+        self.gmail_last_ok_labels.clear()
+        self.gmail_rented_labels.clear()
+        self._gmail_empty_label = None
 
         tmp_cfg = Config(
             gmail_file=self.var_gmail.get().strip() or "gmail.txt",
@@ -744,21 +912,25 @@ class App:
             shopmailmmo_gmail_file=self.cfg.shopmailmmo_gmail_file,
             used_file=self.cfg.used_file,
             redeemed_file=self.cfg.redeemed_file,
+            created_file=self.cfg.created_file,
         )
         pruned = prune_expired_rentals(tmp_cfg)
         pruned_total = sum(pruned.values())
         if pruned_total > 0:
             parts = [f"{v} {k}" for k, v in pruned.items() if v > 0]
-            self._log(f"[TỰ DỌN 24H] Đã xóa {pruned_total} mail thuê quá 24h ({', '.join(parts)}) -> *_expired.txt")
+            self._log(f"[TỰ DỌN 2 NGÀY] Đã xóa {pruned_total} mail thuê quá 2 ngày ({', '.join(parts)}) -> *_expired.txt")
         entries = load_all_gmail_entries(tmp_cfg)
         used = read_used(tmp_cfg)
         redeemed = read_redeemed(tmp_cfg)
+        created_counts, last_ok_map = read_created_stats(tmp_cfg)
+        rented_map = read_rental_timestamps(tmp_cfg)
         if not entries:
-            ttk.Label(
+            self._gmail_empty_label = ttk.Label(
                 self.gmail_inner,
                 text="Chưa có Gmail (thêm vào gmail.txt hoặc bấm Thuê ShopMMO / Gmail94 / OtpGmail).",
                 foreground="#666",
-            ).pack(anchor="w", padx=4, pady=4)
+            )
+            self._gmail_empty_label.pack(anchor="w", padx=4, pady=4)
             self._update_gmail_count(sync_accounts=False)
             return
 
@@ -776,50 +948,18 @@ class App:
             target_set = {g for g in gmails if g not in used}
 
         for idx, (email, src) in enumerate(entries, start=1):
-            self.gmail_sources[email] = src
-            var = tk.BooleanVar(value=(email in target_set))
-            tags: list[str] = []
-            if email in used:
-                tags.append("đã dùng")
-            if email in redeemed:
-                tags.append("đã quy đổi")
-            if email in self.gmail_status:
-                tags.append(self.gmail_status[email])
-            label = f"{idx}. {email}" + (f"  [{', '.join(tags)}]" if tags else "")
-
-            row = ttk.Frame(self.gmail_inner)
-            row.pack(anchor="w", fill="x", padx=2, pady=1)
-            cb = ttk.Checkbutton(
-                row,
-                text=label,
-                variable=var,
-                command=lambda: self._update_gmail_count(sync_accounts=True),
+            self._append_gmail_row(
+                idx=idx,
+                email=email,
+                src=src,
+                checked=(email in target_set),
+                used=used,
+                redeemed=redeemed,
+                total_cnt=created_counts.get(email, 0),
+                sess_cnt=0,
+                rented_ts=rented_map.get(email, 0),
+                last_ok_str=last_ok_map.get(email, ""),
             )
-            cb.pack(side="left", fill="x", expand=True)
-
-            if src == "shopmailmmo":
-                b_txt, b_bg, b_fg, b_abg = "ShopMMO", "#ccfbf1", "#0f766e", "#99f6e4"
-            elif src == "gmail94":
-                b_txt, b_bg, b_fg, b_abg = "Gmail94", "#e0f2fe", "#0284c7", "#bae6fd"
-            elif src == "otpgmail":
-                b_txt, b_bg, b_fg, b_abg = "OtpGmail", "#f3e8ff", "#7c3aed", "#e9d5ff"
-            else:
-                b_txt, b_bg, b_fg, b_abg = "Thật→aptm", "#fef3c7", "#b45309", "#fde68a"
-            badge = tk.Button(
-                row,
-                text=b_txt,
-                font=("Segoe UI", 7, "bold"),
-                bg=b_bg,
-                fg=b_fg,
-                activebackground=b_abg,
-                relief="flat",
-                padx=5,
-                pady=0,
-                cursor="hand2",
-                command=lambda e=email: self._toggle_gmail_source(e),
-            )
-            badge.pack(side="right", padx=(4, 2))
-            self.gmail_vars.append((email, var))
 
         self.gmail_canvas.yview_moveto(0)
         self._update_gmail_count(sync_accounts=sync_accounts)
@@ -1404,8 +1544,100 @@ class App:
 
     def _refresh_proxy_count(self) -> None:
         raw = self.txt_proxy.get("1.0", "end")
-        n = sum(1 for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#"))
-        self.lbl_proxy_count.configure(text=f"({n} proxy)" if n > 0 else "")
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        n = len(lines)
+        if n == 0:
+            self.lbl_proxy_count.configure(text="")
+        elif any(is_dynamic_proxy(ln) for ln in lines):
+            txt = "(Xoay động — vô hạn IP)" if n == 1 else f"({n} proxy xoay động)"
+            self.lbl_proxy_count.configure(text=txt)
+        else:
+            self.lbl_proxy_count.configure(text=f"({n} proxy)")
+
+    def _toggle_webshare_key(self) -> None:
+        self.ent_ws_key.configure(show="" if self.var_ws_show.get() else "*")
+
+    def _set_webshare_buttons(self, state: str) -> None:
+        self.btn_ws_check.configure(state=state)
+        self.btn_ws_load.configure(state=state)
+
+    def _check_webshare(self) -> None:
+        if self.running:
+            return
+        cfg = self._collect()
+        save_config(cfg)
+        if not cfg.webshare_api_key:
+            messagebox.showerror(APP_TITLE, "Chưa nhập Webshare API Token.")
+            return
+        self._set_webshare_buttons("disabled")
+        self._log("[WEBSHARE] Đang kiểm tra gói & dung lượng băng thông...")
+
+        def _worker() -> None:
+            try:
+                s = WebshareClient(cfg.webshare_api_key).summary()
+                lim = s["bandwidth_limit_gb"]
+                rem_txt = (
+                    f"còn {s['remaining_mb']:,.1f} MB ({s['remaining_gb']:.3f}/{lim:g} GB)"
+                    if lim > 0
+                    else "không giới hạn GB"
+                )
+                exp_txt = f" | hết hạn {s['end_date']}" if s.get("end_date") else ""
+                self._log_threadsafe(
+                    f"[WEBSHARE] Gói #{s['plan_id']} ({s['subtype']}, {s['status']}) | "
+                    f"Đã dùng: {s['used_mb']:,.2f} MB | {rem_txt}{exp_txt} | "
+                    f"Requests: {s['requests_successful']:,}/{s['requests_total']:,} OK"
+                )
+            except (WebshareError, Exception) as exc:
+                self._log_threadsafe(f"[WEBSHARE] ! {exc}")
+            finally:
+                self.root.after(0, lambda: self._set_webshare_buttons("disabled" if self.running else "normal"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _load_webshare_proxy(self) -> None:
+        if self.running:
+            return
+        cfg = self._collect()
+        save_config(cfg)
+        if not cfg.webshare_api_key:
+            messagebox.showerror(APP_TITLE, "Chưa nhập Webshare API Token.")
+            return
+        self._set_webshare_buttons("disabled")
+        self._log("[WEBSHARE] Đang lấy thông tin Backbone proxy & nạp cấu hình xoay động...")
+
+        def _worker() -> None:
+            try:
+                s = WebshareClient(cfg.webshare_api_key).summary()
+                tpl = s.get("gateway_template") or ""
+                if not tpl:
+                    raise WebshareError("API /proxy/config/ không trả về username/password Backbone.")
+
+                def _apply() -> None:
+                    self.txt_proxy.delete("1.0", "end")
+                    self.txt_proxy.insert("1.0", tpl)
+                    self.var_vpn_enabled.set(False)
+                    self._refresh_proxy_count()
+                    self._refresh_vpn_info()
+                    updated = self._collect()
+                    save_config(updated)
+                    lim = s["bandwidth_limit_gb"]
+                    rem_txt = (
+                        f"còn {s['remaining_mb']:,.1f} MB ({s['remaining_gb']:.3f}/{lim:g} GB)"
+                        if lim > 0
+                        else "không giới hạn"
+                    )
+                    self._log(
+                        f"[WEBSHARE] Đã nạp proxy xoay động ({s['subtype']}, {rem_txt}) vào ô Proxy "
+                        f"& tự tắt ProtonVPN! Mỗi luồng sẽ lấy 1 IP dân cư sạch riêng (sticky {updated.webshare_countries})."
+                    )
+                    self._set_webshare_buttons("disabled" if self.running else "normal")
+
+                self.root.after(0, _apply)
+            except (WebshareError, Exception) as exc:
+                self._log_threadsafe(f"[WEBSHARE] ! {exc}")
+                self.root.after(0, lambda: self._set_webshare_buttons("disabled" if self.running else "normal"))
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _load_and_filter_proxy_file(self) -> None:
         """Chon file .txt danh sach proxy -> quet song song chi giu cac proxy HTTP song -> nap vao o Proxy."""
@@ -1745,6 +1977,7 @@ class App:
         self.btn_vpn_test.configure(state="disabled")
         self.btn_vpn_good.configure(state="disabled")
         self.btn_proxy_filter.configure(state="disabled")
+        self._set_webshare_buttons("disabled")
         self._set_otpgmail_buttons("disabled")
         self.btn_g94_check.configure(state="disabled")
         self.btn_g94_rent.configure(state="disabled")
@@ -1781,6 +2014,7 @@ class App:
         self.btn_vpn_test.configure(state="normal")
         self.btn_vpn_good.configure(state="normal")
         self.btn_proxy_filter.configure(state="normal")
+        self._set_webshare_buttons("normal")
         self._on_otp_mode_change()
         self._load_gmail_list(preserve_selection=True, sync_accounts=False)
         self._refresh_session_stats()
@@ -1907,6 +2141,55 @@ class App:
         color = "#15803d" if ok > 0 else "#0f766e"
         if self.lbl_session_ok.cget("text") != txt:
             self.lbl_session_ok.configure(text=txt, foreground=color)
+        try:
+            total_map, sess_map, last_ok_map, rented_map, refilled = runner.get_gmail_live_meta()
+        except Exception:
+            return
+        added_any = False
+        for addr, src in refilled:
+            if addr not in self.gmail_count_labels:
+                self._append_gmail_row(
+                    idx=len(self.gmail_vars) + 1,
+                    email=addr,
+                    src=src,
+                    checked=True,
+                    used=set(),
+                    redeemed=set(),
+                    total_cnt=total_map.get(addr, 0),
+                    sess_cnt=sess_map.get(addr, 0),
+                    rented_ts=rented_map.get(addr, 0),
+                    last_ok_str=last_ok_map.get(addr, ""),
+                )
+                added_any = True
+        if added_any:
+            self._update_gmail_count(sync_accounts=False)
+        for email, lbl in list(self.gmail_count_labels.items()):
+            tot = total_map.get(email, 0)
+            ses = sess_map.get(email, 0)
+            new_txt, new_fg, new_font = self._format_gmail_count_badge(tot, ses)
+            try:
+                if lbl.cget("text") != new_txt:
+                    lbl.configure(text=new_txt, fg=new_fg, font=new_font)
+            except Exception:
+                pass
+            lbl_ok = self.gmail_last_ok_labels.get(email)
+            if lbl_ok is not None:
+                ok_s = last_ok_map.get(email, "")
+                want_ok = ok_s or "-"
+                try:
+                    if lbl_ok.cget("text") != want_ok:
+                        lbl_ok.configure(text=want_ok, fg="#0369a1" if ok_s else "#94a3b8")
+                except Exception:
+                    pass
+            lbl_r = self.gmail_rented_labels.get(email)
+            if lbl_r is not None:
+                r_ts = rented_map.get(email, 0)
+                want_r = self._format_ts_short(r_ts)
+                try:
+                    if lbl_r.cget("text") != want_r:
+                        lbl_r.configure(text=want_r, fg="#475569" if r_ts > 0 else "#94a3b8")
+                except Exception:
+                    pass
 
     def _drain_log(self) -> None:
         try:
