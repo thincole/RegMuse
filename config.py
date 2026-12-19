@@ -867,6 +867,7 @@ def read_gmail_states(cfg: Config) -> dict[str, dict]:
             "cooldown_until": cd_until,
             "reason": str(info.get("reason", "") or ""),
             "updated_at": updated_at,
+            "wakes": max(0, int(info.get("wakes", 0) or 0)),
         }
     return out
 
@@ -879,8 +880,15 @@ def _write_gmail_states_unlocked(path: str, data: dict[str, dict]) -> None:
     os.replace(tmp, path)
 
 
-def save_gmail_state(cfg: Config, email: str, stage: int, cooldown_until: float, reason: str = "") -> None:
-    """Luu trang thai nghi hoi suc / ngu 4h cua 1 Gmail de giu lai khi bat/tat tool."""
+def save_gmail_state(
+    cfg: Config,
+    email: str,
+    stage: int,
+    cooldown_until: float,
+    reason: str = "",
+    wakes: int = 0,
+) -> None:
+    """Luu trang thai nghi hoi suc / ngu 8h-24h cua 1 Gmail de giu lai khi bat/tat tool."""
     low = (email or "").strip().lower()
     if not low or "@" not in low:
         return
@@ -901,6 +909,7 @@ def save_gmail_state(cfg: Config, email: str, stage: int, cooldown_until: float,
             "cooldown_until": round(float(cooldown_until), 1),
             "reason": str(reason or "")[:100],
             "updated_at": round(now, 1),
+            "wakes": max(0, int(wakes or 0)),
         }
         # Don cac ban ghi qua cu >72h
         for k in list(data.keys()):
