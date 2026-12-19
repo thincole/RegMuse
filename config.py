@@ -83,7 +83,7 @@ DEFAULTS = {
     "referral_code": "",
     "auto_invite": False,
     "mail_poll_seconds": 4,
-    "mail_timeout_seconds": 150,
+    "mail_timeout_seconds": 60,
     "otp_timeout_seconds": 120,
     "step_timeout_seconds": 60,
     "sheet_id": "",

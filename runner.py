@@ -65,6 +65,7 @@ class Runner:
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
     SQUEEZE_T3_REST_SEC = 28800.0        # Tang 3: ngu 8h lan dau roi tu dong tham do nhanh 1 luot (giu trong file 72h)
     SQUEEZE_T3_REPEAT_REST_SEC = 86400.0 # Tang 3 (tu lan thuc day thu 2 van bi chan): ngu 24h tranh dot luong
+    SQUEEZE_MAX_OK_PER_WAVE = 5          # Dat du 5 acc -> ngu thang 8h luon (tranh dot them 1 luot welcome_bounce)
     REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
 
@@ -1273,17 +1274,32 @@ class Runner:
                         prev_tier = tier.get(m_addr, 1)
                         wc_cur = wake_cycles.get(m_addr, 0)
                         if ok:
+                            now_ok = time.time()
                             consec_fails[m_addr] = 0
                             rate_hits[m_addr] = 0
                             otp_timeouts[m_addr] = 0
                             welcome_hits[m_addr] = 0
-                            tier[m_addr] = 1
                             wake_cycles[m_addr] = 0
                             ok_counts[m_addr] = ok_counts.get(m_addr, 0) + 1
-                            ready_at[m_addr] = time.time() + cooldown
-                            persist_action = ("clear", 1, 0.0, "", 0)
-                            if prev_tier >= 2:
-                                tier_log = f"[VẮT KIỆT] {m_addr} hồi sức thành công (Tầng {prev_tier} -> Tầng 1), tiếp tục vắt!"
+                            with self._counter_lock:
+                                tot_ok = self._gmail_ok_counts.get(m_addr, ok_counts[m_addr])
+                            if tot_ok >= self.SQUEEZE_MAX_OK_PER_WAVE:
+                                # Du 5 acc -> cho ngu thang 8h luon (khong dot them 1 luot welcome_bounce)
+                                wake_at = now_ok + self.SQUEEZE_T3_REST_SEC
+                                tier[m_addr] = 3
+                                ready_at[m_addr] = wake_at
+                                wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
+                                persist_action = ("save", 3, wake_at, f"đủ {tot_ok} acc (ngủ 8h)", 0)
+                                tier_log = (
+                                    f"[VẮT KIỆT Tầng 3] {m_addr} đã đạt {tot_ok} acc "
+                                    f"-> ngủ 8h luôn (tự thăm dò lại lúc {wake_hm}); giữ trong file 72h"
+                                )
+                            else:
+                                tier[m_addr] = 1
+                                ready_at[m_addr] = now_ok + cooldown
+                                persist_action = ("clear", 1, 0.0, "", 0)
+                                if prev_tier >= 2:
+                                    tier_log = f"[VẮT KIỆT] {m_addr} hồi sức thành công (Tầng {prev_tier} -> Tầng 1), tiếp tục vắt!"
                         else:
                             now_done = time.time()
                             consec_fails[m_addr] = consec_fails.get(m_addr, 0) + 1

@@ -49,19 +49,19 @@ def type_into(locator: Locator, text: str, delay: int = 20, tries: int = 4) -> N
     last_error: Exception | None = None
     for _ in range(tries):
         try:
-            locator.wait_for(state="visible", timeout=30_000)
-            locator.click()
-            locator.press("Control+A")
-            locator.press("Delete")
-            locator.type(text, delay=delay)
+            locator.wait_for(state="visible", timeout=15_000)
+            locator.click(timeout=8_000)
+            locator.press("Control+A", timeout=8_000)
+            locator.press("Delete", timeout=8_000)
+            locator.type(text, delay=delay, timeout=10_000)
             time.sleep(0.15)
-            if locator.input_value().strip() == text.strip():
+            if locator.input_value(timeout=8_000).strip() == text.strip():
                 time.sleep(0.15)
-                if locator.input_value().strip() == text.strip():
+                if locator.input_value(timeout=8_000).strip() == text.strip():
                     return
-            locator.fill(text)
+            locator.fill(text, timeout=8_000)
             time.sleep(0.25)
-            if locator.input_value().strip() == text.strip():
+            if locator.input_value(timeout=8_000).strip() == text.strip():
                 return
         except Exception as exc:
             last_error = exc
@@ -1303,11 +1303,24 @@ def click_visible_text(page: Page, text: str, log: Log, timeout: int = 15_000) -
 
 
 def delete_original_email(page: Page, contact_url: str, email: str, log: Log) -> None:
-    if not wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 1.5):
-        # Meta thuong nhay ve Trang chu sau khi them email -> mo lai trang lien he
-        goto(page, contact_url, log)
-        wait_any_text(page, ["Thông tin liên hệ mặc định", "Default contact"], 60)
-        open_contact_editor(page, log)
+    if not wait_any_text(page, ["Thêm thông tin liên hệ mới", "Add new contact info"], 0.6):
+        on_contact_page = any(
+            has_text(page, t)
+            for t in ("Thông tin liên hệ mặc định", "Default contact", META_MANAGE_TITLE, "Contact info")
+        )
+        if on_contact_page:
+            # Da o san trang lien he mac dinh -> mo thang editor, tranh goto(contact_url) lan 3 lang phi 6-10s
+            try:
+                open_contact_editor(page, log)
+            except FlowError:
+                goto(page, contact_url, log)
+                wait_any_text(page, ["Thông tin liên hệ mặc định", "Default contact"], 60)
+                open_contact_editor(page, log)
+        else:
+            # Meta thuong nhay ve Trang chu sau khi them email -> mo lai trang lien he
+            goto(page, contact_url, log)
+            wait_any_text(page, ["Thông tin liên hệ mặc định", "Default contact"], 60)
+            open_contact_editor(page, log)
     page.wait_for_timeout(500)
     if page.get_by_text(email, exact=True).count() == 0:
         log(f"  + {email} da khong con trong Tai khoan Meta, bo qua buoc xoa")
