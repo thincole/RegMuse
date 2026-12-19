@@ -64,8 +64,15 @@ class Runner:
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
     SQUEEZE_T3_REST_SEC = 28800.0        # Tang 3: ngu 8h lan dau roi tu dong tham do nhanh 1 luot (giu trong file 72h)
     SQUEEZE_T3_REPEAT_REST_SEC = 86400.0 # Tang 3 (tu lan thuc day thu 2 van bi chan): ngu 24h tranh dot luong
-    REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> TUYET DOI KHONG thue bu
+    REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
+
+    @staticmethod
+    def _target_live_mails(workers: int) -> int:
+        """So mail Tang 1 duy tri song song = workers - 3 (chua 3 luong tham do mail cu Tang 2/3)."""
+        w = max(1, int(workers or 1))
+        reserve = 3 if w >= 12 else (2 if w >= 6 else 0)
+        return max(1, w - reserve)
 
     def __init__(
         self,
@@ -339,7 +346,7 @@ class Runner:
     def _can_auto_refill_otpgmail(self) -> bool:
         return bool(self._active_refill_provider())
 
-    def _try_auto_refill_otpgmail(self, need_count: int = 0) -> list[str]:
+    def _try_auto_refill_otpgmail(self, need_count: int = 0, exact_count: bool = False) -> list[str]:
         """Thue bu mail ShopMailMMO / Gmail94 / OtpGmail khi pool thieu (co canh kho khi tam het hang)."""
         with self._refill_lock:
             provider = self._active_refill_provider()
@@ -354,7 +361,9 @@ class Runner:
                 assert self.shopmailmmo_mb is not None
                 max_cap = max(0, int(cfg.shopmailmmo_refill_max or 0))
                 base_qty = max(1, int(cfg.shopmailmmo_refill_qty or 1))
-                qty = max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                qty = int(need_count) if (exact_count and need_count > 0) else (
+                    max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                )
                 if max_cap > 0:
                     left = max_cap - self._refilled_count
                     if left <= 0:
@@ -423,7 +432,9 @@ class Runner:
                 assert self.gmail94_mb is not None
                 max_cap = max(0, int(cfg.gmail94_refill_max or 0))
                 base_qty = max(1, int(cfg.gmail94_refill_qty or 1))
-                qty = max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                qty = int(need_count) if (exact_count and need_count > 0) else (
+                    max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                )
                 if max_cap > 0:
                     left = max_cap - self._refilled_count
                     if left <= 0:
@@ -491,7 +502,9 @@ class Runner:
             assert self.otpgmail_mb is not None
             max_cap = max(0, int(cfg.otpgmail_refill_max or 0))
             base_qty = max(1, int(cfg.otpgmail_refill_qty or 1))
-            qty = max(base_qty, int(need_count)) if need_count > 0 else base_qty
+            qty = int(need_count) if (exact_count and need_count > 0) else (
+                max(base_qty, int(need_count)) if need_count > 0 else base_qty
+            )
             if max_cap > 0:
                 left = max_cap - self._refilled_count
                 if left <= 0:
@@ -600,13 +613,8 @@ class Runner:
                     seen.add(low)
                     pending.append(low)
             while not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail() and not self.stop.is_set():
-                prov = self._active_refill_provider()
-                refill_q = (
-                    cfg.shopmailmmo_refill_qty if prov == "shopmailmmo"
-                    else (cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty)
-                )
-                init_need = max(int(cfg.workers or 1), int(refill_q or 1))
-                pending = self._try_auto_refill_otpgmail(need_count=init_need)
+                init_need = min(self._target_live_mails(int(cfg.workers or 1)), max(1, int(cfg.accounts or 1)))
+                pending = self._try_auto_refill_otpgmail(need_count=init_need, exact_count=True)
                 if not pending and self._can_auto_refill_otpgmail():
                     wait_s = max(1.0, self._refill_next_try_at - time.time())
                     if self.stop.wait(wait_s):
@@ -619,13 +627,8 @@ class Runner:
             used = read_used(cfg)
             pending = [addr for addr, _ in all_entries if addr not in used]
             while not pending and cfg.loop_gmails and self._can_auto_refill_otpgmail() and not self.stop.is_set():
-                prov = self._active_refill_provider()
-                refill_q = (
-                    cfg.shopmailmmo_refill_qty if prov == "shopmailmmo"
-                    else (cfg.gmail94_refill_qty if prov == "gmail94" else cfg.otpgmail_refill_qty)
-                )
-                init_need = max(int(cfg.workers or 1), int(refill_q or 1))
-                pending = self._try_auto_refill_otpgmail(need_count=init_need)
+                init_need = min(self._target_live_mails(int(cfg.workers or 1)), max(1, int(cfg.accounts or 1)))
+                pending = self._try_auto_refill_otpgmail(need_count=init_need, exact_count=True)
                 if not pending and self._can_auto_refill_otpgmail():
                     wait_s = max(1.0, self._refill_next_try_at - time.time())
                     if self.stop.wait(wait_s):
@@ -768,24 +771,26 @@ class Runner:
             cd = max(0, int(cfg.loop_cooldown_seconds))
             self.log(f"Chế độ Lặp vòng Gmail: mục tiêu {total} tài khoản từ {len(pool)} Gmail ({order_txt}, nghỉ {cd}s/mail, {workers} luồng)")
             refill_prov = self._active_refill_provider()
+            tgt_live = self._target_live_mails(workers)
+            reserve_cnt = max(0, workers - tgt_live)
             if refill_prov == "shopmailmmo":
                 cap_txt = str(int(cfg.shopmailmmo_refill_max)) if int(cfg.shopmailmmo_refill_max or 0) > 0 else "không giới hạn"
                 self.log(
                     f"Tự thuê bù ShopMailMMO: BẬT ({cfg.shopmailmmo_service or 'otp_gmail_museai'}, "
-                    f"bù {max(1, int(cfg.shopmailmmo_refill_qty or 1))} mail/lần khi thiếu pool, trần {cap_txt} mail)"
+                    f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
                 )
             elif refill_prov == "gmail94":
                 cap_txt = str(int(cfg.gmail94_refill_max)) if int(cfg.gmail94_refill_max or 0) > 0 else "không giới hạn"
                 self.log(
                     f"Tự thuê bù Gmail94: BẬT ({cfg.gmail94_service or 'museai'}, "
-                    f"bù {max(1, int(cfg.gmail94_refill_qty or 1))} mail/lần khi thiếu pool, trần {cap_txt} mail)"
+                    f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
                 )
             elif refill_prov == "otpgmail":
                 cap_txt = str(int(cfg.otpgmail_refill_max)) if int(cfg.otpgmail_refill_max or 0) > 0 else "không giới hạn"
                 wh_val = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
                 self.log(
                     f"Tự thuê bù OtpGmail: BẬT (mta, {cfg.otpgmail_domain or 'gmail.com'}, "
-                    f"kho {'tự chọn 99' if wh_val == 99 else wh_val}, bù {max(1, int(cfg.otpgmail_refill_qty or 1))} mail/lần khi hết pool, trần {cap_txt} mail)"
+                    f"kho {'tự chọn 99' if wh_val == 99 else wh_val}, duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
                 )
         else:
             self.log(f"Bắt đầu: {total} tài khoản ({order_txt}), {workers} luồng")
@@ -1000,6 +1005,8 @@ class Runner:
         last_sleep_log_ts = 0.0
         last_disk_wake_ts = now_init
         use_random_gmail = bool(getattr(cfg, "gmail_shuffle", True))
+        target_live = self._target_live_mails(workers)
+        min_topup_gap = max(1, min(3, target_live // 2)) if target_live > 1 else 1
 
         def worker(wid: int) -> None:
             nonlocal job_seq, refill_in_progress, last_picked, last_sleep_log_ts, last_disk_wake_ts
@@ -1022,6 +1029,7 @@ class Runner:
                     picked_job: Job | None = None
                     wait_sec = 0.0
                     need_refill = False
+                    refill_qty = 0
                     woke_t3: list[tuple[str, int]] = []
                     sleep_notice = ""
                     check_disk_wake = False
@@ -1077,6 +1085,8 @@ class Runner:
                         elif not active_pool:
                             if self._can_auto_refill_otpgmail():
                                 if not refill_in_progress and time.time() >= self._refill_next_try_at:
+                                    rem_need = max(1, target_ok - (self.ok + len(in_flight)))
+                                    refill_qty = min(target_live, rem_need)
                                     refill_in_progress = True
                                     need_refill = True
                                 else:
@@ -1097,51 +1107,60 @@ class Runner:
                                     rate_hits[m] = 0
                                     woke_t3.append((m, w_next))
 
-                            avail = [m for m in active_pool if m not in in_flight]
-                            ready = [m for m in avail if ready_at.get(m, 0.0) <= now]
-
-                            if ready:
-                                # Uu tien mail Tang 1 (mail moi / dang an) truoc mail tham do Tang 2
-                                t1_ready = [m for m in ready if tier.get(m, 1) == 1]
-                                tier_pool = t1_ready if t1_ready else ready
-                                # Trong nhom da chon, uu tien vat cac mail co tong acc < 5 truoc (van boc ngau nhien)
-                                with self._counter_lock:
-                                    under_5 = [m for m in tier_pool if self._gmail_ok_counts.get(m, 0) < 5]
-                                cand_list = under_5 if under_5 else tier_pool
-                                if use_random_gmail:
-                                    choices = (
-                                        [m for m in cand_list if m != last_picked]
-                                        if (len(cand_list) > 1 and last_picked)
-                                        else cand_list
-                                    )
-                                    email = random.choice(choices)
-                                    last_picked = email
-                                else:
-                                    email = cand_list[0]
-                                active_pool.remove(email)
-                                active_pool.append(email)
-                                in_flight.add(email)
-                                job_seq += 1
-                                picked_job = Job(job_seq, target_ok, email)
+                            # Duy tri target_live (= workers - 3) mail Tang 1 song song; van vat kiet het mail dang co,
+                            # chi bu dung phan thieu khi tut >= min_topup_gap (hoac can sach Tang 1) va qua khoa 3 phut.
+                            tier1_alive = [m for m in active_pool if tier.get(m, 1) == 1]
+                            t1_count = len(tier1_alive)
+                            deficit = max(0, target_live - t1_count)
+                            should_topup = (
+                                deficit > 0
+                                and (t1_count == 0 or deficit >= min_topup_gap)
+                                and self._can_auto_refill_otpgmail()
+                                and not refill_in_progress
+                                and now >= self._refill_next_try_at
+                                and (self.ok + len(in_flight)) < target_ok
+                            )
+                            if should_topup:
+                                rem_need = max(1, target_ok - (self.ok + len(in_flight)))
+                                refill_qty = min(deficit, rem_need)
+                                refill_in_progress = True
+                                need_refill = True
                             else:
-                                # Chi khoa thue bu khi con mail Tang 1 (chua vat xong) HOAC co mail Tang 2/3 dang chay/sap day trong <= 5 phut
-                                # (Tranh tinh trang 18 luong ngoi cho khong 15-20 phut chi vi 1-2 mail Tang 2 dang nghi; mail Tang 2 van tu day chay tiep khi du 20p!)
-                                tier1_alive = [m for m in active_pool if tier.get(m, 1) == 1]
-                                waking_soon = [
-                                    m for m in active_pool
-                                    if tier.get(m, 1) in (2, 3)
-                                    and ((m in in_flight) or (ready_at.get(m, 0.0) <= now + self.REFILL_WAKE_WINDOW_SEC))
-                                ]
-                                can_squeeze_more = bool(tier1_alive or waking_soon)
-                                if not can_squeeze_more:
-                                    if (
-                                        self._can_auto_refill_otpgmail()
-                                        and not refill_in_progress
-                                        and now >= self._refill_next_try_at
-                                    ):
-                                        refill_in_progress = True
-                                        need_refill = True
+                                avail = [m for m in active_pool if m not in in_flight]
+                                ready = [m for m in avail if ready_at.get(m, 0.0) <= now]
+
+                                if ready:
+                                    # Uu tien mail Tang 1 (mail moi / dang an) truoc mail tham do Tang 2
+                                    t1_ready = [m for m in ready if tier.get(m, 1) == 1]
+                                    tier_pool = t1_ready if t1_ready else ready
+                                    # Trong nhom da chon, uu tien vat cac mail co tong acc < 5 truoc (van boc ngau nhien)
+                                    with self._counter_lock:
+                                        under_5 = [m for m in tier_pool if self._gmail_ok_counts.get(m, 0) < 5]
+                                    cand_list = under_5 if under_5 else tier_pool
+                                    if use_random_gmail:
+                                        choices = (
+                                            [m for m in cand_list if m != last_picked]
+                                            if (len(cand_list) > 1 and last_picked)
+                                            else cand_list
+                                        )
+                                        email = random.choice(choices)
+                                        last_picked = email
                                     else:
+                                        email = cand_list[0]
+                                    active_pool.remove(email)
+                                    active_pool.append(email)
+                                    in_flight.add(email)
+                                    job_seq += 1
+                                    picked_job = Job(job_seq, target_ok, email)
+                                else:
+                                    # Khi Tat tu bu (hoac dang trong khoa 3p) van giu co che cho hoi suc mail sap day
+                                    waking_soon = [
+                                        m for m in active_pool
+                                        if tier.get(m, 1) in (2, 3)
+                                        and ((m in in_flight) or (ready_at.get(m, 0.0) <= now + self.REFILL_WAKE_WINDOW_SEC))
+                                    ]
+                                    can_squeeze_more = bool(tier1_alive or waking_soon)
+                                    if not can_squeeze_more:
                                         if avail and not refill_in_progress and (now - last_sleep_log_ts) >= 300.0:
                                             earliest = min(ready_at.get(m, now) for m in avail)
                                             mins_left = max(1, int((earliest - now + 59) // 60))
@@ -1152,20 +1171,20 @@ class Runner:
                                                 f"-> đang chờ hồi sức (dậy sớm nhất lúc {wake_hm}, còn ~{mins_left} phút)..."
                                             )
                                         wait_sec = 1.0
-                                elif not avail:
-                                    wait_sec = 1.0
-                                else:
-                                    min_wait = min(ready_at.get(m, now) - now for m in avail)
-                                    if not in_flight and min_wait > 60.0 and (now - last_sleep_log_ts) >= 300.0:
-                                        earliest = now + min_wait
-                                        mins_left = max(1, int((min_wait + 59) // 60))
-                                        wake_hm = time.strftime("%H:%M", time.localtime(earliest))
-                                        last_sleep_log_ts = now
-                                        sleep_notice = (
-                                            f"[VẮT KIỆT] Chờ {len(tier1_alive) + len(waking_soon)} Gmail hồi sức vắt tiếp "
-                                            f"(mail dậy sớm nhất lúc {wake_hm}, còn ~{mins_left} phút — chưa thuê bù)..."
-                                        )
-                                    wait_sec = max(0.2, min(min_wait, 1.0))
+                                    elif not avail:
+                                        wait_sec = 1.0
+                                    else:
+                                        min_wait = min(ready_at.get(m, now) - now for m in avail)
+                                        if not in_flight and min_wait > 60.0 and (now - last_sleep_log_ts) >= 300.0:
+                                            earliest = now + min_wait
+                                            mins_left = max(1, int((min_wait + 59) // 60))
+                                            wake_hm = time.strftime("%H:%M", time.localtime(earliest))
+                                            last_sleep_log_ts = now
+                                            sleep_notice = (
+                                                f"[VẮT KIỆT] Chờ {len(tier1_alive) + len(waking_soon)} Gmail hồi sức vắt tiếp "
+                                                f"(mail dậy sớm nhất lúc {wake_hm}, còn ~{mins_left} phút — chưa thuê bù)..."
+                                            )
+                                        wait_sec = max(0.2, min(min_wait, 1.0))
 
                     for wm, w_next in woke_t3:
                         save_gmail_state(cfg, wm, 2, 0.0, f"thăm dò đợt {w_next}", wakes=w_next)
@@ -1176,7 +1195,7 @@ class Runner:
                     if need_refill:
                         new_mails: list[str] = []
                         try:
-                            new_mails = self._try_auto_refill_otpgmail()
+                            new_mails = self._try_auto_refill_otpgmail(need_count=refill_qty, exact_count=True)
                         finally:
                             with pool_lock:
                                 if new_mails:
