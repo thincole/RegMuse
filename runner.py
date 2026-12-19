@@ -5,6 +5,7 @@ import os
 import random
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -198,6 +199,8 @@ class Runner:
         self.ok = 0
         self.fail = 0
         self.total = 0
+        self._started_at: float = time.monotonic()
+        self._ok_timestamps: deque[float] = deque()
         self._counter_lock = threading.Lock()
         _init_counts, _init_last_ok = read_created_stats(cfg)
         self._gmail_ok_counts: dict[str, int] = _init_counts
@@ -214,6 +217,19 @@ class Runner:
     def get_stats(self) -> tuple[int, int, int]:
         with self._counter_lock:
             return self.ok, self.fail, self.total
+
+    def get_ok_rate_per_min(self, window_sec: float = 300.0) -> float:
+        """Toc do trung binh acc/phut trong window_sec giay gan nhat (mac dinh 5 phut)."""
+        win = max(1.0, float(window_sec or 300.0))
+        now = time.monotonic()
+        cutoff = now - win
+        with self._counter_lock:
+            while self._ok_timestamps and self._ok_timestamps[0] < cutoff:
+                self._ok_timestamps.popleft()
+            cnt = len(self._ok_timestamps)
+            elapsed = max(0.0, now - self._started_at)
+        denom_min = min(win, max(60.0, elapsed)) / 60.0
+        return (cnt / denom_min) if denom_min > 0 else 0.0
 
     def get_gmail_counts(self) -> tuple[dict[str, int], dict[str, int], list[tuple[str, str]]]:
         with self._counter_lock:
@@ -604,6 +620,9 @@ class Runner:
     # ------------------------------------------------------------ main
     def run(self) -> dict:
         cfg = self.cfg
+        with self._counter_lock:
+            self._started_at = time.monotonic()
+            self._ok_timestamps.clear()
         if self.selected_emails is not None:
             seen: set[str] = set()
             pending: list[str] = []
@@ -1683,6 +1702,7 @@ class Runner:
             remove_redeemed(cfg, job.email)
             with self._counter_lock:
                 self.ok += 1
+                self._ok_timestamps.append(time.monotonic())
                 low_m = job.email.lower()
                 self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
                 self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1
@@ -1976,6 +1996,7 @@ class Runner:
                     self._vpn_uses += 1
                 with self._counter_lock:
                     self.ok += 1
+                    self._ok_timestamps.append(time.monotonic())
                     low_m = job.email.lower()
                     self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
                     self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1

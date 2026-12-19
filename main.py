@@ -509,6 +509,13 @@ class App:
             foreground="#0f766e",
         )
         self.lbl_session_ok.pack(side="right", padx=(0, 14))
+        self.lbl_session_rate = ttk.Label(
+            bar,
+            text="Tốc độ (5p): 0.00 acc/phút",
+            font=("Segoe UI", 10, "bold"),
+            foreground="#64748b",
+        )
+        self.lbl_session_rate.pack(side="right", padx=(0, 16))
 
         bottom = ttk.PanedWindow(outer, orient="horizontal")
         bottom.pack(fill="both", expand=True)
@@ -2083,6 +2090,7 @@ class App:
         self.btn_smm_rent.configure(state="disabled")
         self.lbl_status.configure(text="Đang chạy...", foreground="#0f766e")
         self.lbl_session_ok.configure(text=f"Thành công phiên: 0/{int(cfg.accounts)} | Lỗi: 0", foreground="#0f766e")
+        self.lbl_session_rate.configure(text="Tốc độ (5p): 0.00 acc/phút", foreground="#64748b")
         self._log("=" * 70)
         self.runner = Runner(
             cfg,
@@ -2280,6 +2288,14 @@ class App:
         color = "#15803d" if ok > 0 else "#0f766e"
         if self.lbl_session_ok.cget("text") != txt:
             self.lbl_session_ok.configure(text=txt, foreground=color)
+        try:
+            rate_5m = runner.get_ok_rate_per_min(300.0)
+            rate_txt = f"Tốc độ (5p): {rate_5m:.2f} acc/phút"
+            rate_fg = "#0369a1" if rate_5m > 0 else "#64748b"
+            if self.lbl_session_rate.cget("text") != rate_txt:
+                self.lbl_session_rate.configure(text=rate_txt, foreground=rate_fg)
+        except Exception:
+            pass
         try:
             total_map, sess_map, last_ok_map, rented_map, refilled = runner.get_gmail_live_meta()
         except Exception:
