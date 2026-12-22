@@ -868,6 +868,7 @@ def read_gmail_states(cfg: Config) -> dict[str, dict]:
             "reason": str(info.get("reason", "") or ""),
             "updated_at": updated_at,
             "wakes": max(0, int(info.get("wakes", 0) or 0)),
+            "wave_ok": max(0, int(info.get("wave_ok", 0) or 0)),
         }
     return out
 
@@ -887,8 +888,9 @@ def save_gmail_state(
     cooldown_until: float,
     reason: str = "",
     wakes: int = 0,
+    wave_ok: int = 0,
 ) -> None:
-    """Luu trang thai nghi hoi suc / ngu 8h-24h cua 1 Gmail de giu lai khi bat/tat tool."""
+    """Luu trang thai nghi hoi suc / ngu 6h-24h va so acc trong dot hien tai cua 1 Gmail."""
     low = (email or "").strip().lower()
     if not low or "@" not in low:
         return
@@ -910,6 +912,7 @@ def save_gmail_state(
             "reason": str(reason or "")[:100],
             "updated_at": round(now, 1),
             "wakes": max(0, int(wakes or 0)),
+            "wave_ok": max(0, int(wave_ok or 0)),
         }
         # Don cac ban ghi qua cu >72h
         for k in list(data.keys()):

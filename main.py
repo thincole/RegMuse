@@ -1054,7 +1054,7 @@ class App:
         self._update_gmail_count(sync_accounts=True)
         self._log(
             f"[VẮT KIỆT] Đã chọn {picked}/{len(self.gmail_vars)} Gmail chưa cạn "
-            f"(bỏ qua {sleeping_t3} mail đang ngủ 8h chờ chạy lại)."
+            f"(bỏ qua {sleeping_t3} mail đang ngủ 6h chờ chạy lại)."
         )
 
     def _parse_gmail_range(self) -> tuple[int, int] | None:
@@ -2372,7 +2372,7 @@ class App:
                 if woken:
                     prev_sel = set(self._get_selected_gmails()) | set(woken)
                     self._load_gmail_list(preserve_selection=False, saved_selection=list(prev_sel), sync_accounts=False)
-                    self._log(f"[VẮT KIỆT] {len(woken)} Gmail đã đủ 8h nghỉ -> tự động nạp lại & tích sẵn trong danh sách!")
+                    self._log(f"[VẮT KIỆT] {len(woken)} Gmail đã đủ 6h nghỉ -> tự động nạp lại & tích sẵn trong danh sách!")
             except Exception:
                 pass
         self.root.after(200, self._drain_log)

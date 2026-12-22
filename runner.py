@@ -63,9 +63,9 @@ class Runner:
     # Co che vat kiet Gmail 3 tang truoc khi cho thue bu
     SQUEEZE_T1_REST_SEC = 120.0          # Tang 1: loi tam (IP ban / OTP lag) -> nghi 2p doi IP vat tiep
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
-    SQUEEZE_T3_REST_SEC = 28800.0        # Tang 3: ngu 8h lan dau roi tu dong tham do nhanh 1 luot (giu trong file 72h)
-    SQUEEZE_T3_REPEAT_REST_SEC = 86400.0 # Tang 3 (tu lan thuc day thu 2 van bi chan): ngu 24h tranh dot luong
-    SQUEEZE_MAX_OK_PER_WAVE = 5          # Dat du 5 acc -> ngu thang 8h luon (tranh dot them 1 luot welcome_bounce)
+    SQUEEZE_T3_REST_SEC = 21600.0        # Tang 3: ngu 6h roi tu dong thuc day chay tiep dot moi 4 acc (giu trong file 72h)
+    SQUEEZE_T3_REPEAT_REST_SEC = 86400.0 # Tang 3 (tu lan thuc day thu 2 lien tiep van bi chan, 0 OK): ngu 24h tranh dot luong
+    SQUEEZE_MAX_OK_PER_WAVE = 4          # Dat du 4 acc trong dot -> ngu 6h roi chay tiep 4 acc moi
     REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
 
@@ -963,7 +963,7 @@ class Runner:
                 backlog = retries_next_wave + backlog
 
     def _run_loop_proxy(self, pool: list[str], target_ok: int, workers: int) -> None:
-        """Lap vong pool Gmail voi co che vat kiet 3 tang (nghi 2p -> hoi suc 20p -> ngu 8h tu load lai -> can sach moi thue bu)."""
+        """Lap vong pool Gmail theo chu ky 4 acc/dot -> ngu 6h -> chay tiep 4 acc/dot (tu dong thuc day & thue bu)."""
         cfg = self.cfg
         cooldown = max(0.0, float(cfg.loop_cooldown_seconds))
         active_pool = list(pool)
@@ -973,32 +973,38 @@ class Runner:
         tier: dict[str, int] = {}
         ready_at: dict[str, float] = {}
         wake_cycles: dict[str, int] = {}
+        wave_ok: dict[str, int] = {}
         init_t1 = init_t2 = init_t3 = init_t3_woke = 0
         init_woke_persist: list[tuple[str, int]] = []
         for m in active_pool:
             st = persisted.get(m)
             w_init = int(st.get("wakes", 0) or 0) if st else 0
+            wo_init = int(st.get("wave_ok", 0) or 0) if st else 0
             if st and float(st.get("cooldown_until", 0.0)) > now_init:
                 s_val = int(st.get("stage", 1) or 1)
                 tier[m] = s_val if s_val in (2, 3) else 1
                 ready_at[m] = float(st["cooldown_until"])
                 wake_cycles[m] = w_init
+                wave_ok[m] = 0 if s_val == 3 else wo_init
             elif st and int(st.get("stage", 1) or 1) == 2:
                 # Da het 20p nghi (hoac dang cho tham do sau ngu) khi tat tool -> san sang 1 luot tham do ngay
                 tier[m] = 2
                 ready_at[m] = 0.0
                 wake_cycles[m] = w_init
+                wave_ok[m] = wo_init
             elif st and int(st.get("stage", 1) or 1) == 3:
-                # Da ngu du 8h/24h trong luc tat tool -> chi tham do nhanh 1 luot (Tang 2), neu van bi chan -> ngu 24h
+                # Da ngu du 6h/24h trong luc tat tool -> tham do nhanh 1 luot (Tang 2) cho dot 4 acc moi
                 tier[m] = 2
                 ready_at[m] = 0.0
                 wake_cycles[m] = w_init + 1
+                wave_ok[m] = 0
                 init_t3_woke += 1
                 init_woke_persist.append((m, w_init + 1))
             else:
                 tier[m] = 1
                 ready_at[m] = 0.0
                 wake_cycles[m] = 0
+                wave_ok[m] = wo_init if (st and int(st.get("stage", 1) or 1) == 1) else 0
             if tier[m] == 1:
                 init_t1 += 1
             elif tier[m] == 2:
@@ -1006,12 +1012,12 @@ class Runner:
             else:
                 init_t3 += 1
         for wm, w_cnt in init_woke_persist:
-            save_gmail_state(cfg, wm, 2, 0.0, f"thăm dò đợt {w_cnt}", wakes=w_cnt)
+            save_gmail_state(cfg, wm, 2, 0.0, f"thăm dò đợt {w_cnt}", wakes=w_cnt, wave_ok=0)
         if init_t2 or init_t3:
             extra_woke = f" (gồm {init_t3_woke} mail vừa dậy thăm dò nhanh 1 lượt)" if init_t3_woke else ""
             self.log(
                 f"[VẮT KIỆT] Trạng thái pool: {init_t1} sẵn sàng (Tầng 1) | "
-                f"{init_t2} thăm dò/hồi sức (Tầng 2){extra_woke} | {init_t3} đang ngủ 8h-24h (Tầng 3)"
+                f"{init_t2} thăm dò/hồi sức (Tầng 2){extra_woke} | {init_t3} đang ngủ 6h-24h (Tầng 3)"
             )
         consec_fails: dict[str, int] = {m: 0 for m in active_pool}
         rate_hits: dict[str, int] = {m: 0 for m in active_pool}
@@ -1059,7 +1065,7 @@ class Runner:
                             last_disk_wake_ts = now_check
                             check_disk_wake = True
                     if check_disk_wake:
-                        # Dinh ky 60s kiem tra mail Tang 3 da ngu du 8h (tu dong load lai len phan mem chay dot moi)
+                        # Dinh ky 60s kiem tra mail Tang 3 da ngu du 6h (tu dong load lai len phan mem chay dot 4 acc moi)
                         try:
                             disk_states = read_gmail_states(cfg)
                             now_dk = time.time()
@@ -1080,6 +1086,7 @@ class Runner:
                                             tier[addr] = 2
                                             ready_at[addr] = 0.0
                                             wake_cycles[addr] = w_next
+                                            wave_ok[addr] = 0
                                             consec_fails[addr] = 0
                                             rate_hits[addr] = 0
                                             ok_counts[addr] = 0
@@ -1087,7 +1094,7 @@ class Runner:
                                             otp_timeouts[addr] = 0
                                             added_back.append((addr, src, w_next))
                                 for addr, src, w_next in added_back:
-                                    save_gmail_state(cfg, addr, 2, 0.0, f"thăm dò đợt {w_next}", wakes=w_next)
+                                    save_gmail_state(cfg, addr, 2, 0.0, f"thăm dò đợt {w_next}", wakes=w_next, wave_ok=0)
                                     self.email_sources[addr] = src
                                     self.mailbox.email_sources[addr] = src
                                     with self._counter_lock:
@@ -1115,12 +1122,13 @@ class Runner:
                                 return
                         else:
                             now = time.time()
-                            # Tu dong danh thuc mail Tang 3 da het giac ngu -> vao thang Tang 2 (tham do nhanh 1 luot)
+                            # Tu dong danh thuc mail Tang 3 da het giac ngu -> vao thang Tang 2 (tham do nhanh 1 luot cho dot 4 acc moi)
                             for m in active_pool:
                                 if m not in in_flight and tier.get(m, 1) == 3 and ready_at.get(m, 0.0) <= now:
                                     w_next = wake_cycles.get(m, 0) + 1
                                     tier[m] = 2
                                     wake_cycles[m] = w_next
+                                    wave_ok[m] = 0
                                     welcome_hits[m] = 0
                                     otp_timeouts[m] = 0
                                     consec_fails[m] = 0
@@ -1153,10 +1161,9 @@ class Runner:
                                     # Uu tien mail Tang 1 (mail moi / dang an) truoc mail tham do Tang 2
                                     t1_ready = [m for m in ready if tier.get(m, 1) == 1]
                                     tier_pool = t1_ready if t1_ready else ready
-                                    # Trong nhom da chon, uu tien vat cac mail co tong acc < 5 truoc (van boc ngau nhien)
-                                    with self._counter_lock:
-                                        under_5 = [m for m in tier_pool if self._gmail_ok_counts.get(m, 0) < 5]
-                                    cand_list = under_5 if under_5 else tier_pool
+                                    # Trong nhom da chon, uu tien mail chua du 4 acc trong dot hien tai (van boc ngau nhien)
+                                    under_cap = [m for m in tier_pool if wave_ok.get(m, 0) < self.SQUEEZE_MAX_OK_PER_WAVE]
+                                    cand_list = under_cap if under_cap else tier_pool
                                     if use_random_gmail:
                                         choices = (
                                             [m for m in cand_list if m != last_picked]
@@ -1207,7 +1214,7 @@ class Runner:
                                         wait_sec = max(0.2, min(min_wait, 1.0))
 
                     for wm, w_next in woke_t3:
-                        save_gmail_state(cfg, wm, 2, 0.0, f"thăm dò đợt {w_next}", wakes=w_next)
+                        save_gmail_state(cfg, wm, 2, 0.0, f"thăm dò đợt {w_next}", wakes=w_next, wave_ok=0)
                         self.log(f"[VẮT KIỆT] {wm} hết giấc ngủ -> thức dậy thăm dò nhanh 1 lượt (đợt {w_next})!")
                     if sleep_notice:
                         self.log(sleep_notice)
@@ -1225,6 +1232,7 @@ class Runner:
                                         tier[addr] = 1
                                         ready_at[addr] = 0.0
                                         wake_cycles[addr] = 0
+                                        wave_ok[addr] = 0
                                         consec_fails[addr] = 0
                                         rate_hits[addr] = 0
                                         ok_counts[addr] = 0
@@ -1264,7 +1272,7 @@ class Runner:
 
                     ok, last_msg = self._process(picked_job, wid, session)
                     jobs_since_restart += 1
-                    persist_action: tuple[str, int, float, str, int] | None = None
+                    persist_action: tuple[str, int, float, str, int, int] | None = None
                     tier_log = ""
                     with pool_lock:
                         in_flight.discard(picked_job.email)
@@ -1273,6 +1281,7 @@ class Runner:
                         m_addr = picked_job.email
                         prev_tier = tier.get(m_addr, 1)
                         wc_cur = wake_cycles.get(m_addr, 0)
+                        wo_cur = wave_ok.get(m_addr, 0)
                         if ok:
                             now_ok = time.time()
                             consec_fails[m_addr] = 0
@@ -1281,25 +1290,45 @@ class Runner:
                             welcome_hits[m_addr] = 0
                             wake_cycles[m_addr] = 0
                             ok_counts[m_addr] = ok_counts.get(m_addr, 0) + 1
+                            cur_wave_ok = wo_cur + 1
                             with self._counter_lock:
                                 tot_ok = self._gmail_ok_counts.get(m_addr, ok_counts[m_addr])
-                            if tot_ok >= self.SQUEEZE_MAX_OK_PER_WAVE:
-                                # Du 5 acc -> cho ngu thang 8h luon (khong dot them 1 luot welcome_bounce)
+                            if cur_wave_ok >= self.SQUEEZE_MAX_OK_PER_WAVE:
+                                # Du 4 acc trong dot -> reset wave_ok=0 va ngu 6h, het 6h tu day chay tiep 4 acc moi!
+                                wave_ok[m_addr] = 0
                                 wake_at = now_ok + self.SQUEEZE_T3_REST_SEC
                                 tier[m_addr] = 3
                                 ready_at[m_addr] = wake_at
                                 wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
-                                persist_action = ("save", 3, wake_at, f"đủ {tot_ok} acc (ngủ 8h)", 0)
+                                persist_action = (
+                                    "save",
+                                    3,
+                                    wake_at,
+                                    f"đủ {cur_wave_ok} acc/đợt (tổng {tot_ok}, ngủ 6h)",
+                                    0,
+                                    0,
+                                )
                                 tier_log = (
-                                    f"[VẮT KIỆT Tầng 3] {m_addr} đã đạt {tot_ok} acc "
-                                    f"-> ngủ 8h luôn (tự thăm dò lại lúc {wake_hm}); giữ trong file 72h"
+                                    f"[VẮT KIỆT Tầng 3] {m_addr} đã đạt {cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE} acc đợt này "
+                                    f"(tổng {tot_ok} acc) -> ngủ 6h (tự chạy lại đợt mới lúc {wake_hm}); giữ trong file 72h"
                                 )
                             else:
+                                wave_ok[m_addr] = cur_wave_ok
                                 tier[m_addr] = 1
                                 ready_at[m_addr] = now_ok + cooldown
-                                persist_action = ("clear", 1, 0.0, "", 0)
+                                persist_action = (
+                                    "save",
+                                    1,
+                                    0.0,
+                                    f"đang chạy đợt ({cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE})",
+                                    0,
+                                    cur_wave_ok,
+                                )
                                 if prev_tier >= 2:
-                                    tier_log = f"[VẮT KIỆT] {m_addr} hồi sức thành công (Tầng {prev_tier} -> Tầng 1), tiếp tục vắt!"
+                                    tier_log = (
+                                        f"[VẮT KIỆT] {m_addr} hồi sức thành công (Tầng {prev_tier} -> Tầng 1, "
+                                        f"đợt mới {cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc), tiếp tục chạy!"
+                                    )
                         else:
                             now_done = time.time()
                             consec_fails[m_addr] = consec_fails.get(m_addr, 0) + 1
@@ -1311,7 +1340,7 @@ class Runner:
                             if self._is_non_reusable(last_msg):
                                 if m_addr in active_pool:
                                     active_pool.remove(m_addr)
-                                persist_action = ("clear", 1, 0.0, "", 0)
+                                persist_action = ("clear", 1, 0.0, "", 0, 0)
                                 if self._is_otpgmail_dead(last_msg):
                                     self._archive_spent_rental(m_addr, last_msg or "dead")
                                     tier_log = f"! Lặp vòng: loại vĩnh viễn {m_addr} ({last_msg})"
@@ -1325,19 +1354,20 @@ class Runner:
                                 w_cnt = welcome_hits.get(m_addr, 0)
                                 t_cnt = otp_timeouts.get(m_addr, 0)
                                 err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
-                                if prev_tier == 2 or tot_ok >= 5:
-                                    # Tham do Tang 2 van bi chan HOAC mail da an du >=5 acc -> ngu Tang 3 (8h lan dau, 24h neu da day tham do >=1 lan)
-                                    is_repeat_t3 = prev_tier == 2 and wc_cur >= 1
+                                if prev_tier == 2 or wo_cur >= self.SQUEEZE_MAX_OK_PER_WAVE:
+                                    # Tham do Tang 2 van bi chan HOAC da du 4 acc/dot -> ngu 6h (neu bi chan >=2 chu ky day lien tiep -> ngu 24h)
+                                    is_repeat_t3 = prev_tier == 2 and wc_cur >= 2
                                     rest_sec = self.SQUEEZE_T3_REPEAT_REST_SEC if is_repeat_t3 else self.SQUEEZE_T3_REST_SEC
                                     sleep_h = int(round(rest_sec / 3600.0))
                                     wake_at = now_done + rest_sec
                                     tier[m_addr] = 3
                                     ready_at[m_addr] = wake_at
+                                    wave_ok[m_addr] = 0
                                     welcome_hits[m_addr] = 0
                                     otp_timeouts[m_addr] = 0
                                     consec_fails[m_addr] = 0
                                     wake_hm = time.strftime("%d/%m %H:%M" if sleep_h >= 24 else "%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 3, wake_at, f"cạn đợt ({tot_ok} acc, ngủ {sleep_h}h)", wc_cur)
+                                    persist_action = ("save", 3, wake_at, f"cạn đợt ({tot_ok} acc, ngủ {sleep_h}h)", wc_cur, 0)
                                     if is_repeat_t3:
                                         tier_log = (
                                             f"! [VẮT KIỆT Tầng 3] {m_addr} thăm dò đợt {wc_cur} vẫn bị Meta chặn ({err_tag}, tổng {tot_ok} acc) "
@@ -1350,39 +1380,40 @@ class Runner:
                                         )
                                     else:
                                         tier_log = (
-                                            f"! [VẮT KIỆT Tầng 3] {m_addr} đã đạt {tot_ok} acc và dính {err_tag} "
+                                            f"! [VẮT KIỆT Tầng 3] {m_addr} đã đạt {wo_cur} acc/đợt (tổng {tot_ok}) và dính {err_tag} "
                                             f"-> ngủ nhanh {sleep_h}h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
                                         )
                                 elif w_cnt >= 2 or t_cnt >= 2 or (w_cnt + t_cnt) >= 3:
-                                    # Mail <5 acc: nghi hoi suc 20 phut roi thu 1 luot tham do (chua bo!)
+                                    # Chua du 4 acc trong dot: nghi hoi suc 20 phut roi thu 1 luot tham do (giu nguyen wave_ok)
                                     wake_at = now_done + self.SQUEEZE_T2_REST_SEC
                                     tier[m_addr] = 2
                                     ready_at[m_addr] = wake_at
                                     wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 2, wake_at, f"hồi sức ({w_cnt}W+{t_cnt}T)", wc_cur)
+                                    persist_action = ("save", 2, wake_at, f"hồi sức ({w_cnt}W+{t_cnt}T)", wc_cur, wo_cur)
                                     tier_log = (
-                                        f"! [VẮT KIỆT Tầng 2] {m_addr} dính chặn ({w_cnt} welcome + {t_cnt} timeout OTP, tổng {tot_ok} acc) "
+                                        f"! [VẮT KIỆT Tầng 2] {m_addr} dính chặn ({w_cnt} welcome + {t_cnt} timeout OTP, đợt {wo_cur}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc) "
                                         f"-> nghỉ hồi sức 20 phút (thử lại lúc {wake_hm})"
                                     )
                                 else:
                                     # Loi lan 1 (co the do IP ban / OTP cham) -> KHONG loai, nghi ngan 2 phut doi IP vat tiep
                                     ready_at[m_addr] = now_done + self.SQUEEZE_T1_REST_SEC
                                     tier_log = (
-                                        f"! [VẮT KIỆT Tầng 1] {m_addr} dính {err_tag} lần {w_cnt + t_cnt} (tổng {tot_ok} acc) "
+                                        f"! [VẮT KIỆT Tầng 1] {m_addr} dính {err_tag} lần {w_cnt + t_cnt} (đợt {wo_cur}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc) "
                                         f"-> nghỉ ngắn 2 phút rồi đổi IP vắt tiếp"
                                     )
                             elif self._is_rate_limited(last_msg):
                                 rate_hits[m_addr] = rate_hits.get(m_addr, 0) + 1
                                 if prev_tier == 2:
-                                    is_repeat_t3 = wc_cur >= 1
+                                    is_repeat_t3 = wc_cur >= 2
                                     rest_sec = self.SQUEEZE_T3_REPEAT_REST_SEC if is_repeat_t3 else self.SQUEEZE_T3_REST_SEC
                                     sleep_h = int(round(rest_sec / 3600.0))
                                     wake_at = now_done + rest_sec
                                     tier[m_addr] = 3
                                     ready_at[m_addr] = wake_at
+                                    wave_ok[m_addr] = 0
                                     rate_hits[m_addr] = 0
                                     wake_hm = time.strftime("%d/%m %H:%M" if sleep_h >= 24 else "%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 3, wake_at, f"rate_limit T3 ({sleep_h}h)", wc_cur)
+                                    persist_action = ("save", 3, wake_at, f"rate_limit T3 ({sleep_h}h)", wc_cur, 0)
                                     tier_log = f"! [VẮT KIỆT Tầng 3] {m_addr} vẫn bị giới hạn tần suất -> ngủ {sleep_h}h (tự chạy lại lúc {wake_hm})"
                                 elif rate_hits[m_addr] >= 3:
                                     wake_at = now_done + self.SQUEEZE_T2_REST_SEC
@@ -1390,7 +1421,7 @@ class Runner:
                                     ready_at[m_addr] = wake_at
                                     rate_hits[m_addr] = 0
                                     wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 2, wake_at, "rate_limit T2", wc_cur)
+                                    persist_action = ("save", 2, wake_at, "rate_limit T2", wc_cur, wo_cur)
                                     tier_log = f"! [VẮT KIỆT Tầng 2] {m_addr} giới hạn tần suất 3 lần -> nghỉ hồi sức 20p (lúc {wake_hm})"
                                 else:
                                     backoff = max(cooldown * 6, 300.0)
@@ -1405,25 +1436,26 @@ class Runner:
                                     tier[m_addr] = 2
                                     ready_at[m_addr] = wake_at
                                     wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 2, wake_at, f"lỗi x4: {last_msg[:40]}", wc_cur)
+                                    persist_action = ("save", 2, wake_at, f"lỗi x4: {last_msg[:40]}", wc_cur, wo_cur)
                                     tier_log = f"! [VẮT KIỆT Tầng 2] {m_addr} lỗi liên tiếp 4 lần ({last_msg}) -> nghỉ hồi sức 20p (lúc {wake_hm})"
                                 else:
-                                    is_repeat_t3 = wc_cur >= 1
+                                    is_repeat_t3 = wc_cur >= 2
                                     rest_sec = self.SQUEEZE_T3_REPEAT_REST_SEC if is_repeat_t3 else self.SQUEEZE_T3_REST_SEC
                                     sleep_h = int(round(rest_sec / 3600.0))
                                     wake_at = now_done + rest_sec
                                     tier[m_addr] = 3
                                     ready_at[m_addr] = wake_at
+                                    wave_ok[m_addr] = 0
                                     wake_hm = time.strftime("%d/%m %H:%M" if sleep_h >= 24 else "%H:%M", time.localtime(wake_at))
-                                    persist_action = ("save", 3, wake_at, f"lỗi T3 ({sleep_h}h): {last_msg[:35]}", wc_cur)
+                                    persist_action = ("save", 3, wake_at, f"lỗi T3 ({sleep_h}h): {last_msg[:35]}", wc_cur, 0)
                                     tier_log = f"! [VẮT KIỆT Tầng 3] {m_addr} thử lại vẫn lỗi ({last_msg}) -> ngủ {sleep_h}h (tự chạy lại lúc {wake_hm})"
                             else:
                                 backoff = min(max(cooldown, 15.0) * min(consec_fails[m_addr], 4), 180.0)
                                 ready_at[m_addr] = now_done + backoff
                     if persist_action is not None:
-                        act, stg, cd_ts, rsn, w_val = persist_action
+                        act, stg, cd_ts, rsn, w_val, wo_val = persist_action
                         if act == "save":
-                            save_gmail_state(cfg, picked_job.email, stg, cd_ts, rsn, wakes=w_val)
+                            save_gmail_state(cfg, picked_job.email, stg, cd_ts, rsn, wakes=w_val, wave_ok=wo_val)
                         else:
                             clear_gmail_state(cfg, picked_job.email)
                     if tier_log:
