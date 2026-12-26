@@ -258,6 +258,7 @@ def import_account_to_hub(
         "cookies": cookies,
         "cookies_exp": clean_exp,
         "enabled": bool(enabled),
+        "note": str(record.get("note") or "").strip(),
     }
     headers = {"Content-Type": "application/json"}
     key = (api_key or "").strip()
