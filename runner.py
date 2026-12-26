@@ -72,7 +72,7 @@ class Runner:
     SQUEEZE_T1_REST_SEC = 120.0          # Tang 1: loi tam (IP ban / OTP lag) -> nghi 2p doi IP vat tiep
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
     SQUEEZE_T3_REST_SEC = 21600.0        # Tang 3: ngu 6h roi tu dong thuc day chay tiep dot moi 4 acc (giu trong file 72h)
-    SQUEEZE_T3_REPEAT_REST_SEC = 86400.0 # Tang 3 (tu lan thuc day thu 2 lien tiep van bi chan, 0 OK): ngu 24h tranh dot luong
+    SQUEEZE_T3_REPEAT_REST_SEC = 21600.0 # Tang 3 (tu lan thuc day thu 2 lien tiep van bi chan, 0 OK): giu muc ngu 6h
     SQUEEZE_MAX_OK_PER_WAVE = 4          # Dat du 4 acc trong dot -> ngu 6h roi chay tiep 4 acc moi
     REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
@@ -1249,7 +1249,7 @@ class Runner:
                 wake_cycles[m] = w_init
                 wave_ok[m] = wo_init
             elif st and int(st.get("stage", 1) or 1) == 3:
-                # Da ngu du 6h/24h trong luc tat tool -> tham do nhanh 1 luot (Tang 2) cho dot 4 acc moi
+                # Da ngu du 6h trong luc tat tool -> tham do nhanh 1 luot (Tang 2) cho dot 4 acc moi
                 tier[m] = 2
                 ready_at[m] = 0.0
                 wake_cycles[m] = w_init + 1
@@ -1273,7 +1273,7 @@ class Runner:
             extra_woke = f" (gồm {init_t3_woke} mail vừa dậy thăm dò nhanh 1 lượt)" if init_t3_woke else ""
             self.log(
                 f"[VẮT KIỆT] Trạng thái pool: {init_t1} sẵn sàng (Tầng 1) | "
-                f"{init_t2} thăm dò/hồi sức (Tầng 2){extra_woke} | {init_t3} đang ngủ 6h-24h (Tầng 3)"
+                f"{init_t2} thăm dò/hồi sức (Tầng 2){extra_woke} | {init_t3} đang ngủ 6h (Tầng 3)"
             )
         consec_fails: dict[str, int] = {m: 0 for m in active_pool}
         rate_hits: dict[str, int] = {m: 0 for m in active_pool}
@@ -1611,7 +1611,7 @@ class Runner:
                                 t_cnt = otp_timeouts.get(m_addr, 0)
                                 err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
                                 if prev_tier == 2 or wo_cur >= self.SQUEEZE_MAX_OK_PER_WAVE:
-                                    # Tham do Tang 2 van bi chan HOAC da du 4 acc/dot -> ngu 6h (neu bi chan >=2 chu ky day lien tiep -> ngu 24h)
+                                    # Tham do Tang 2 van bi chan HOAC da du 4 acc/dot -> ngu 6h
                                     is_repeat_t3 = prev_tier == 2 and wc_cur >= 2
                                     rest_sec = self.SQUEEZE_T3_REPEAT_REST_SEC if is_repeat_t3 else self.SQUEEZE_T3_REST_SEC
                                     sleep_h = int(round(rest_sec / 3600.0))

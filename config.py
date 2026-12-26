@@ -53,6 +53,7 @@ DEFAULTS = {
     "otpcodesms_auto_refill": False,
     "otpcodesms_refill_qty": 5,
     "otpcodesms_refill_max": 200,
+    "rental_max_age_hours": 72,
     "accounts": 1,
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
@@ -159,6 +160,7 @@ class Config:
     otpcodesms_auto_refill: bool = False
     otpcodesms_refill_qty: int = 5
     otpcodesms_refill_max: int = 200
+    rental_max_age_hours: int = 72
     accounts: int = 1
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
@@ -726,17 +728,31 @@ def write_email_list(path: str, emails: list[str]) -> None:
 RENTAL_MAX_AGE_SECONDS = 3 * 86400
 
 
-def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS) -> dict[str, int]:
-    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue (OtpGmail, Gmail94, ShopMailMMO) da qua 3 ngay (72h)."""
+def rental_max_age_seconds(cfg: Config) -> int:
+    """Tra ve so giay toi da giu mail thue (0 = khong tu dong xoa)."""
+    raw = getattr(cfg, "rental_max_age_hours", 72)
+    try:
+        hrs = int(raw if raw is not None else 72)
+    except (TypeError, ValueError):
+        hrs = 72
+    return 0 if hrs <= 0 else hrs * 3600
+
+
+def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[str, int]:
+    """Tu dong xoa & chuyen sang *_expired.txt moi mail thue qua han theo cfg.rental_max_age_hours (0 = tat)."""
     from gmail94 import parse_gmail94_line
     from otpaptm import parse_otpaptm_line
     from otpcodesms import parse_otpcodesms_line
     from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
 
+    eff_max_sec = rental_max_age_seconds(cfg) if max_age_sec is None else max(0, int(max_age_sec))
+    removed = {"otpgmail": 0, "gmail94": 0, "shopmailmmo": 0, "otpaptm": 0, "otpcodesms": 0}
+    if eff_max_sec <= 0:
+        return removed
+    eff_hours = max(1, int(round(eff_max_sec / 3600.0)))
     now_ts = int(time.time())
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    removed = {"otpgmail": 0, "gmail94": 0, "shopmailmmo": 0, "otpaptm": 0, "otpcodesms": 0}
 
     def _prune_file(src_rel: str, dead_rel: str, parser, is_expired, stamp_missing, key: str) -> None:
         src_path = cfg.abs(src_rel)
@@ -777,11 +793,11 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
             try:
                 with open(dead_path, "a", encoding="utf-8") as fh:
                     for ln in expired_lines:
-                        fh.write(f"{ln} # {stamp} | auto_expired_72h\n")
+                        fh.write(f"{ln} # {stamp} | auto_expired_{eff_hours}h\n")
             except Exception:
                 pass
 
-    og_grace_sec = max(0, int(max_age_sec) - 86400)
+    og_grace_sec = max(0, int(eff_max_sec) - 86400)
     _prune_file(
         cfg.otpgmail_gmail_file,
         "otpgmail_expired.txt",
@@ -796,7 +812,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
         cfg.gmail94_gmail_file,
         "gmail94_expired.txt",
         parse_gmail94_line,
-        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= eff_max_sec,
         lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
         if int(getattr(a, "created_at", 0) or 0) <= 0
         else ln,
@@ -806,7 +822,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
         cfg.shopmailmmo_gmail_file,
         "shopmailmmo_expired.txt",
         parse_shopmailmmo_line,
-        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= eff_max_sec,
         lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
         if int(getattr(a, "created_at", 0) or 0) <= 0
         else ln,
@@ -816,7 +832,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
         cfg.otpaptm_gmail_file,
         "otpaptm_expired.txt",
         parse_otpaptm_line,
-        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= eff_max_sec,
         lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
         if int(getattr(a, "created_at", 0) or 0) <= 0
         else ln,
@@ -826,7 +842,7 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int = RENTAL_MAX_AGE_SECONDS
         cfg.otpcodesms_gmail_file,
         "otpcodesms_expired.txt",
         parse_otpcodesms_line,
-        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= max_age_sec,
+        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= eff_max_sec,
         lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
         if int(getattr(a, "created_at", 0) or 0) <= 0
         else ln,
@@ -1120,6 +1136,7 @@ def read_gmail_states(cfg: Config) -> dict[str, dict]:
             return out
     if not isinstance(raw, dict):
         return out
+    state_keep_sec = max(RENTAL_MAX_AGE_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
     for addr, info in raw.items():
         low = str(addr or "").strip().lower()
         if not low or "@" not in low or not isinstance(info, dict):
@@ -1127,8 +1144,7 @@ def read_gmail_states(cfg: Config) -> dict[str, dict]:
         stage = int(info.get("stage", 1) or 1)
         cd_until = float(info.get("cooldown_until", 0.0) or 0.0)
         updated_at = float(info.get("updated_at", 0.0) or 0.0)
-        # Bo cac ban ghi da qua han >72h
-        if updated_at > 0 and (now - updated_at) > RENTAL_MAX_AGE_SECONDS and cd_until <= now:
+        if updated_at > 0 and (now - updated_at) > state_keep_sec and cd_until <= now:
             continue
         out[low] = {
             "stage": max(1, min(stage, 3)),
@@ -1158,7 +1174,7 @@ def save_gmail_state(
     wakes: int = 0,
     wave_ok: int = 0,
 ) -> None:
-    """Luu trang thai nghi hoi suc / ngu 6h-24h va so acc trong dot hien tai cua 1 Gmail."""
+    """Luu trang thai nghi hoi suc / ngu 6h va so acc trong dot hien tai cua 1 Gmail."""
     low = (email or "").strip().lower()
     if not low or "@" not in low:
         return
@@ -1182,7 +1198,7 @@ def save_gmail_state(
             "wakes": max(0, int(wakes or 0)),
             "wave_ok": max(0, int(wave_ok or 0)),
         }
-        # Don cac ban ghi qua cu >72h
+        state_keep_sec = max(RENTAL_MAX_AGE_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
         for k in list(data.keys()):
             v = data.get(k)
             if not isinstance(v, dict):
@@ -1190,7 +1206,7 @@ def save_gmail_state(
                 continue
             upd = float(v.get("updated_at", 0.0) or 0.0)
             cd = float(v.get("cooldown_until", 0.0) or 0.0)
-            if upd > 0 and (now - upd) > RENTAL_MAX_AGE_SECONDS and cd <= now:
+            if upd > 0 and (now - upd) > state_keep_sec and cd <= now:
                 data.pop(k, None)
         try:
             _write_gmail_states_unlocked(path, data)

@@ -240,6 +240,38 @@ class App:
         self.lbl_hub_status.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
         right.columnconfigure(1, weight=1)
 
+        rental_cfg_frame = ttk.LabelFrame(settings_wrap, text=" Thời gian giữ & tự xóa Mail thuê ", padding=10)
+        rental_cfg_frame.pack(fill="x", pady=(10, 0))
+        self.var_rental_age_hours = tk.StringVar(value="72 - 3 ngày (72h)")
+        self._rental_age_opts = (
+            "24 - 1 ngày (24h)",
+            "48 - 2 ngày (48h)",
+            "72 - 3 ngày (72h)",
+            "96 - 4 ngày (96h)",
+            "120 - 5 ngày (120h)",
+            "168 - 7 ngày (168h)",
+            "336 - 14 ngày (336h)",
+            "0 - Không tự xóa",
+        )
+        ttk.Label(rental_cfg_frame, text="Tự chuyển mail thuê sang *_expired.txt sau:").pack(side="left")
+        self.cmb_rental_age = ttk.Combobox(
+            rental_cfg_frame,
+            textvariable=self.var_rental_age_hours,
+            values=self._rental_age_opts,
+            width=20,
+        )
+        self.cmb_rental_age.pack(side="left", padx=(8, 8))
+        ttk.Label(
+            rental_cfg_frame,
+            text="(gõ số giờ tùy ý hoặc chọn 0 = giữ mãi không tự xóa)",
+            foreground="#64748b",
+        ).pack(side="left")
+        ttk.Button(
+            rental_cfg_frame,
+            text="Áp dụng & Lưu",
+            command=self._save_rental_age_setting,
+        ).pack(side="right")
+
         mail = ttk.LabelFrame(top, text=" Mail OTP & Cách đọc Gmail ", padding=10)
         mail.pack(side="left", fill="both", expand=True, padx=(10, 0))
         self.var_otp_mode = tk.StringVar(value="auto")
@@ -994,6 +1026,7 @@ class App:
         self.var_cs_ver.set(normalize_version(cfg.otpcodesms_version))
         self.var_cs_service.set(cfg.otpcodesms_service or "")
         self.var_cs_auto_refill.set(bool(cfg.otpcodesms_auto_refill))
+        self._set_rental_age_ui(getattr(cfg, "rental_max_age_hours", 72))
         self.var_mail_api.set(cfg.mail_api_base)
         self.var_mail_admin.set(cfg.mail_admin)
         self.var_mail_domain.set(cfg.mail_domain)
@@ -1086,6 +1119,7 @@ class App:
         cfg.otpcodesms_auto_refill = bool(self.var_cs_auto_refill.get())
         cfg.otpcodesms_refill_qty = cfg.otpgmail_refill_qty
         cfg.otpcodesms_refill_max = cfg.otpgmail_refill_max
+        cfg.rental_max_age_hours = self._selected_rental_age_hours()
         cfg.mail_api_base = self.var_mail_api.get().strip().rstrip("/")
         cfg.mail_admin = self.var_mail_admin.get().strip()
         cfg.mail_domain = self.var_mail_domain.get().strip().lstrip("@")
@@ -1329,6 +1363,7 @@ class App:
             shopmailmmo_gmail_file=self.cfg.shopmailmmo_gmail_file,
             otpaptm_gmail_file=self.cfg.otpaptm_gmail_file,
             otpcodesms_gmail_file=self.cfg.otpcodesms_gmail_file,
+            rental_max_age_hours=self._selected_rental_age_hours(),
             used_file=self.cfg.used_file,
             redeemed_file=self.cfg.redeemed_file,
             created_file=self.cfg.created_file,
@@ -1337,7 +1372,8 @@ class App:
         pruned_total = sum(pruned.values())
         if pruned_total > 0:
             parts = [f"{v} {k}" for k, v in pruned.items() if v > 0]
-            self._log(f"[TỰ DỌN 72H] Đã xóa {pruned_total} mail thuê quá 72 giờ ({', '.join(parts)}) -> *_expired.txt")
+            age_h = tmp_cfg.rental_max_age_hours
+            self._log(f"[TỰ DỌN {age_h}H] Đã xóa {pruned_total} mail thuê quá {age_h} giờ ({', '.join(parts)}) -> *_expired.txt")
         entries = load_all_gmail_entries(tmp_cfg)
         used = read_used(tmp_cfg)
         redeemed = read_redeemed(tmp_cfg)
@@ -1480,6 +1516,32 @@ class App:
         self._update_gmail_count(sync_accounts=True)
 
     # ------------------------------------------------------------ otp mode
+    def _selected_rental_age_hours(self) -> int:
+        raw = (self.var_rental_age_hours.get() or "").strip() if hasattr(self, "var_rental_age_hours") else "72"
+        head = raw.split("-", 1)[0].strip()
+        try:
+            hrs = int(head)
+        except Exception:
+            hrs = 72
+        return 0 if hrs <= 0 else hrs
+
+    def _set_rental_age_ui(self, hours: int) -> None:
+        try:
+            h = max(0, int(hours if hours is not None else 72))
+        except (TypeError, ValueError):
+            h = 72
+        match = next((o for o in self._rental_age_opts if o.startswith(f"{h} -")), "")
+        self.var_rental_age_hours.set(match if match else str(h))
+
+    def _save_rental_age_setting(self) -> None:
+        hrs = self._selected_rental_age_hours()
+        self._set_rental_age_ui(hrs)
+        cfg = self._collect()
+        save_config(cfg)
+        desc = "không tự động xóa" if hrs <= 0 else f"giữ {hrs} giờ ({hrs / 24:.1f} ngày)"
+        self._settings_log(f"[MAIL THUÊ] Đã lưu cài đặt thời gian giữ mail thuê: {desc}.", level="ok")
+        self._load_gmail_list(preserve_selection=True, sync_accounts=False)
+
     def _sync_live_auto_refill(self) -> None:
         """Ap dung ngay lap tuc viec bat/tat Tu thue bu vao Runner dang chay (khong can bam DUNG)."""
         og_on = bool(self.var_og_auto_refill.get())
