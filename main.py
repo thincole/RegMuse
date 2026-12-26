@@ -1498,6 +1498,11 @@ class App:
             self.runner.cfg.shopmailmmo_auto_refill = smm_on
             self.runner.cfg.otpaptm_auto_refill = oa_on
             self.runner.cfg.otpcodesms_auto_refill = cs_on
+            if og_on or g94_on or smm_on or oa_on or cs_on:
+                # Reset co tam dung (vd het tien/loi x5 truoc do) de tool thu thue bu lai ngay
+                self.runner._refill_exhausted = False
+                self.runner._refill_consec_err = 0
+                self.runner._refill_next_try_at = 0.0
             if self.running:
                 active = (
                     "OtpCodeSMS" if cs_on else (
