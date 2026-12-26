@@ -102,6 +102,17 @@ class App:
         self.root.after(200, self._drain_log)
         self._log("Sẵn sàng. Kiểm tra cấu hình rồi bấm BẮT ĐẦU.")
         self.root.after(600, self._refresh_all_balances)
+        self.root.after(1200, self._run_housekeeping_once)
+
+    def _run_housekeeping_once(self) -> None:
+        try:
+            from housekeeping import cleanup_runtime_artifacts, format_cleanup_summary
+
+            summary = format_cleanup_summary(cleanup_runtime_artifacts(self.cfg))
+            if summary:
+                self._log(summary)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ ui
     def _build_style(self) -> None:
