@@ -243,8 +243,10 @@ class App:
         self.lbl_hub_status.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
         right.columnconfigure(1, weight=1)
 
-        rental_cfg_frame = ttk.LabelFrame(settings_wrap, text=" Thời gian giữ & tự xóa Mail thuê ", padding=10)
+        rental_cfg_frame = ttk.LabelFrame(settings_wrap, text=" Quản lý Mail thuê & Giới hạn đợt ", padding=10)
         rental_cfg_frame.pack(fill="x", pady=(10, 0))
+        age_row = ttk.Frame(rental_cfg_frame)
+        age_row.pack(fill="x")
         self.var_rental_age_hours = tk.StringVar(value="72 - 3 ngày (72h)")
         self._rental_age_opts = (
             "24 - 1 ngày (24h)",
@@ -256,24 +258,47 @@ class App:
             "336 - 14 ngày (336h)",
             "0 - Không tự xóa",
         )
-        ttk.Label(rental_cfg_frame, text="Tự chuyển mail thuê sang *_expired.txt sau:").pack(side="left")
+        ttk.Label(age_row, text="Tự chuyển mail thuê sang *_expired.txt sau:").pack(side="left")
         self.cmb_rental_age = ttk.Combobox(
-            rental_cfg_frame,
+            age_row,
             textvariable=self.var_rental_age_hours,
             values=self._rental_age_opts,
             width=20,
         )
         self.cmb_rental_age.pack(side="left", padx=(8, 8))
         ttk.Label(
-            rental_cfg_frame,
+            age_row,
             text="(gõ số giờ tùy ý hoặc chọn 0 = giữ mãi không tự xóa)",
             foreground="#64748b",
         ).pack(side="left")
         ttk.Button(
-            rental_cfg_frame,
+            age_row,
             text="Áp dụng & Lưu",
             command=self._save_rental_age_setting,
         ).pack(side="right")
+
+        wave_row = ttk.Frame(rental_cfg_frame)
+        wave_row.pack(fill="x", pady=(8, 0))
+        self._squeeze_cap_opts = (
+            "4 acc/gmail rồi nghỉ 6h",
+            "5 acc/gmail rồi nghỉ 6h",
+        )
+        self.var_squeeze_cap = tk.StringVar(value=self._squeeze_cap_opts[0])
+        ttk.Label(wave_row, text="Giới hạn mỗi đợt / Gmail:").pack(side="left")
+        self.cmb_squeeze_cap = ttk.Combobox(
+            wave_row,
+            textvariable=self.var_squeeze_cap,
+            values=self._squeeze_cap_opts,
+            width=25,
+            state="readonly",
+        )
+        self.cmb_squeeze_cap.pack(side="left", padx=(8, 8))
+        self.cmb_squeeze_cap.bind("<<ComboboxSelected>>", self._on_squeeze_cap_changed)
+        ttk.Label(
+            wave_row,
+            text="(tự lưu & áp dụng ngay cả khi đang chạy)",
+            foreground="#64748b",
+        ).pack(side="left")
 
         mail = ttk.LabelFrame(top, text=" Mail OTP & Cách đọc Gmail ", padding=10)
         mail.pack(side="left", fill="both", expand=True, padx=(10, 0))
@@ -1038,6 +1063,7 @@ class App:
         self.var_cs_service.set(cfg.otpcodesms_service or "")
         self.var_cs_auto_refill.set(bool(cfg.otpcodesms_auto_refill))
         self._set_rental_age_ui(getattr(cfg, "rental_max_age_hours", 72))
+        self._set_squeeze_cap_ui(getattr(cfg, "squeeze_max_ok_per_wave", 4))
         self.var_mail_api.set(cfg.mail_api_base)
         self.var_mail_admin.set(cfg.mail_admin)
         self.var_mail_domain.set(cfg.mail_domain)
@@ -1131,6 +1157,7 @@ class App:
         cfg.otpcodesms_refill_qty = cfg.otpgmail_refill_qty
         cfg.otpcodesms_refill_max = cfg.otpgmail_refill_max
         cfg.rental_max_age_hours = self._selected_rental_age_hours()
+        cfg.squeeze_max_ok_per_wave = self._selected_squeeze_cap()
         cfg.mail_api_base = self.var_mail_api.get().strip().rstrip("/")
         cfg.mail_admin = self.var_mail_admin.get().strip()
         cfg.mail_domain = self.var_mail_domain.get().strip().lstrip("@")
@@ -1544,13 +1571,43 @@ class App:
         match = next((o for o in self._rental_age_opts if o.startswith(f"{h} -")), "")
         self.var_rental_age_hours.set(match if match else str(h))
 
+    def _selected_squeeze_cap(self) -> int:
+        raw = (self.var_squeeze_cap.get() or "").strip() if hasattr(self, "var_squeeze_cap") else "4"
+        return 5 if raw.startswith("5") else 4
+
+    def _set_squeeze_cap_ui(self, cap: int) -> None:
+        try:
+            c = 5 if int(cap if cap is not None else 4) == 5 else 4
+        except (TypeError, ValueError):
+            c = 4
+        self.var_squeeze_cap.set(self._squeeze_cap_opts[1] if c == 5 else self._squeeze_cap_opts[0])
+
+    def _on_squeeze_cap_changed(self, _event=None) -> None:
+        cap = self._selected_squeeze_cap()
+        self._set_squeeze_cap_ui(cap)
+        cfg = self._collect()
+        save_config(cfg)
+        if self.runner is not None:
+            self.runner.cfg.squeeze_max_ok_per_wave = cap
+        msg = f"[VẮT KIỆT] Đã cập nhật giới hạn đợt: {cap} acc/gmail rồi nghỉ 6h."
+        self._settings_log(msg, level="ok")
+        if self.running:
+            self._log(msg)
+
     def _save_rental_age_setting(self) -> None:
         hrs = self._selected_rental_age_hours()
         self._set_rental_age_ui(hrs)
+        cap = self._selected_squeeze_cap()
+        self._set_squeeze_cap_ui(cap)
         cfg = self._collect()
         save_config(cfg)
+        if self.runner is not None:
+            self.runner.cfg.squeeze_max_ok_per_wave = cap
         desc = "không tự động xóa" if hrs <= 0 else f"giữ {hrs} giờ ({hrs / 24:.1f} ngày)"
-        self._settings_log(f"[MAIL THUÊ] Đã lưu cài đặt thời gian giữ mail thuê: {desc}.", level="ok")
+        self._settings_log(
+            f"[MAIL THUÊ] Đã lưu cài đặt: {desc} | Giới hạn đợt: {cap} acc/gmail rồi nghỉ 6h.",
+            level="ok",
+        )
         self._load_gmail_list(preserve_selection=True, sync_accounts=False)
 
     def _sync_live_auto_refill(self) -> None:

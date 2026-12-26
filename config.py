@@ -54,6 +54,7 @@ DEFAULTS = {
     "otpcodesms_refill_qty": 5,
     "otpcodesms_refill_max": 200,
     "rental_max_age_hours": 72,
+    "squeeze_max_ok_per_wave": 4,
     "accounts": 1,
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
@@ -161,6 +162,7 @@ class Config:
     otpcodesms_refill_qty: int = 5
     otpcodesms_refill_max: int = 200
     rental_max_age_hours: int = 72
+    squeeze_max_ok_per_wave: int = 4
     accounts: int = 1
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
@@ -259,6 +261,11 @@ def load_config(path: str = CONFIG_PATH) -> Config:
         cfg.workers = max(1, min(int(cfg.workers or 1), MAX_WORKERS))
     except Exception:
         cfg.workers = 1
+    try:
+        cap = int(getattr(cfg, "squeeze_max_ok_per_wave", 4) or 4)
+    except Exception:
+        cap = 4
+    cfg.squeeze_max_ok_per_wave = 5 if cap == 5 else 4
     return cfg
 
 

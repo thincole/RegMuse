@@ -73,7 +73,14 @@ class Runner:
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
     SQUEEZE_T3_REST_SEC = 21600.0        # Tang 3: ngu 6h roi tu dong thuc day chay tiep dot moi 4 acc (giu trong file 72h)
     SQUEEZE_T3_REPEAT_REST_SEC = 21600.0 # Tang 3 (tu lan thuc day thu 2 lien tiep van bi chan, 0 OK): giu muc ngu 6h
-    SQUEEZE_MAX_OK_PER_WAVE = 4          # Dat du 4 acc trong dot -> ngu 6h roi chay tiep 4 acc moi
+    SQUEEZE_MAX_OK_PER_WAVE = 4          # Mac dinh 4 acc/dot -> ngu 6h roi chay tiep (doi 4/5 trong tab Cai Dat)
+
+    def _max_ok_per_wave(self) -> int:
+        try:
+            val = int(getattr(self.cfg, "squeeze_max_ok_per_wave", self.SQUEEZE_MAX_OK_PER_WAVE) or self.SQUEEZE_MAX_OK_PER_WAVE)
+        except Exception:
+            val = self.SQUEEZE_MAX_OK_PER_WAVE
+        return 5 if val == 5 else 4
     REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
 
@@ -1417,8 +1424,9 @@ class Runner:
                                     # Uu tien mail Tang 1 (mail moi / dang an) truoc mail tham do Tang 2
                                     t1_ready = [m for m in ready if tier.get(m, 1) == 1]
                                     tier_pool = t1_ready if t1_ready else ready
-                                    # Trong nhom da chon, uu tien mail chua du 4 acc trong dot hien tai (van boc ngau nhien)
-                                    under_cap = [m for m in tier_pool if wave_ok.get(m, 0) < self.SQUEEZE_MAX_OK_PER_WAVE]
+                                    # Trong nhom da chon, uu tien mail chua du gioi han acc/dot (van boc ngau nhien)
+                                    max_per_wave = self._max_ok_per_wave()
+                                    under_cap = [m for m in tier_pool if wave_ok.get(m, 0) < max_per_wave]
                                     cand_list = under_cap if under_cap else tier_pool
                                     if use_random_gmail:
                                         choices = (
@@ -1538,6 +1546,7 @@ class Runner:
                         prev_tier = tier.get(m_addr, 1)
                         wc_cur = wake_cycles.get(m_addr, 0)
                         wo_cur = wave_ok.get(m_addr, 0)
+                        max_per_wave = self._max_ok_per_wave()
                         if ok:
                             now_ok = time.time()
                             consec_fails[m_addr] = 0
@@ -1549,8 +1558,8 @@ class Runner:
                             cur_wave_ok = wo_cur + 1
                             with self._counter_lock:
                                 tot_ok = self._gmail_ok_counts.get(m_addr, ok_counts[m_addr])
-                            if cur_wave_ok >= self.SQUEEZE_MAX_OK_PER_WAVE:
-                                # Du 4 acc trong dot -> reset wave_ok=0 va ngu 6h, het 6h tu day chay tiep 4 acc moi!
+                            if cur_wave_ok >= max_per_wave:
+                                # Du gioi han acc trong dot -> reset wave_ok=0 va ngu 6h, het 6h tu day chay tiep dot moi!
                                 wave_ok[m_addr] = 0
                                 wake_at = now_ok + self.SQUEEZE_T3_REST_SEC
                                 tier[m_addr] = 3
@@ -1565,7 +1574,7 @@ class Runner:
                                     0,
                                 )
                                 tier_log = (
-                                    f"[VẮT KIỆT Tầng 3] {m_addr} đã đạt {cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE} acc đợt này "
+                                    f"[VẮT KIỆT Tầng 3] {m_addr} đã đạt {cur_wave_ok}/{max_per_wave} acc đợt này "
                                     f"(tổng {tot_ok} acc) -> ngủ 6h (tự chạy lại đợt mới lúc {wake_hm}); giữ trong file 72h"
                                 )
                             else:
@@ -1576,14 +1585,14 @@ class Runner:
                                     "save",
                                     1,
                                     0.0,
-                                    f"đang chạy đợt ({cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE})",
+                                    f"đang chạy đợt ({cur_wave_ok}/{max_per_wave})",
                                     0,
                                     cur_wave_ok,
                                 )
                                 if prev_tier >= 2:
                                     tier_log = (
                                         f"[VẮT KIỆT] {m_addr} hồi sức thành công (Tầng {prev_tier} -> Tầng 1, "
-                                        f"đợt mới {cur_wave_ok}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc), tiếp tục chạy!"
+                                        f"đợt mới {cur_wave_ok}/{max_per_wave}, tổng {tot_ok} acc), tiếp tục chạy!"
                                     )
                         else:
                             now_done = time.time()
@@ -1610,8 +1619,8 @@ class Runner:
                                 w_cnt = welcome_hits.get(m_addr, 0)
                                 t_cnt = otp_timeouts.get(m_addr, 0)
                                 err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
-                                if prev_tier == 2 or wo_cur >= self.SQUEEZE_MAX_OK_PER_WAVE:
-                                    # Tham do Tang 2 van bi chan HOAC da du 4 acc/dot -> ngu 6h
+                                if prev_tier == 2 or wo_cur >= max_per_wave:
+                                    # Tham do Tang 2 van bi chan HOAC da du gioi han acc/dot -> ngu 6h
                                     is_repeat_t3 = prev_tier == 2 and wc_cur >= 2
                                     rest_sec = self.SQUEEZE_T3_REPEAT_REST_SEC if is_repeat_t3 else self.SQUEEZE_T3_REST_SEC
                                     sleep_h = int(round(rest_sec / 3600.0))
@@ -1640,21 +1649,21 @@ class Runner:
                                             f"-> ngủ nhanh {sleep_h}h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
                                         )
                                 elif w_cnt >= 2 or t_cnt >= 2 or (w_cnt + t_cnt) >= 3:
-                                    # Chua du 4 acc trong dot: nghi hoi suc 20 phut roi thu 1 luot tham do (giu nguyen wave_ok)
+                                    # Chua du gioi han acc trong dot: nghi hoi suc 20 phut roi thu 1 luot tham do (giu nguyen wave_ok)
                                     wake_at = now_done + self.SQUEEZE_T2_REST_SEC
                                     tier[m_addr] = 2
                                     ready_at[m_addr] = wake_at
                                     wake_hm = time.strftime("%H:%M", time.localtime(wake_at))
                                     persist_action = ("save", 2, wake_at, f"hồi sức ({w_cnt}W+{t_cnt}T)", wc_cur, wo_cur)
                                     tier_log = (
-                                        f"! [VẮT KIỆT Tầng 2] {m_addr} dính chặn ({w_cnt} welcome + {t_cnt} timeout OTP, đợt {wo_cur}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc) "
+                                        f"! [VẮT KIỆT Tầng 2] {m_addr} dính chặn ({w_cnt} welcome + {t_cnt} timeout OTP, đợt {wo_cur}/{max_per_wave}, tổng {tot_ok} acc) "
                                         f"-> nghỉ hồi sức 20 phút (thử lại lúc {wake_hm})"
                                     )
                                 else:
                                     # Loi lan 1 (co the do IP ban / OTP cham) -> KHONG loai, nghi ngan 2 phut doi IP vat tiep
                                     ready_at[m_addr] = now_done + self.SQUEEZE_T1_REST_SEC
                                     tier_log = (
-                                        f"! [VẮT KIỆT Tầng 1] {m_addr} dính {err_tag} lần {w_cnt + t_cnt} (đợt {wo_cur}/{self.SQUEEZE_MAX_OK_PER_WAVE}, tổng {tot_ok} acc) "
+                                        f"! [VẮT KIỆT Tầng 1] {m_addr} dính {err_tag} lần {w_cnt + t_cnt} (đợt {wo_cur}/{max_per_wave}, tổng {tot_ok} acc) "
                                         f"-> nghỉ ngắn 2 phút rồi đổi IP vắt tiếp"
                                     )
                             elif self._is_rate_limited(last_msg):
