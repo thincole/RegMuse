@@ -234,6 +234,8 @@ class App:
         ttk.Entry(hub_row, textvariable=self.var_hub_key, width=10, show="*").pack(side="left", padx=(0, 4))
         self.btn_hub_test = ttk.Button(hub_row, text="Test Hub", width=8, command=self._test_hub)
         self.btn_hub_test.pack(side="right")
+        self.lbl_hub_status = ttk.Label(right, text="", foreground="#475569")
+        self.lbl_hub_status.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
         right.columnconfigure(1, weight=1)
 
         mail = ttk.LabelFrame(top, text=" Mail OTP & Cách đọc Gmail ", padding=10)
@@ -656,6 +658,25 @@ class App:
 
         bottom.add(gmail_frame, weight=1)
         bottom.add(log_frame, weight=2)
+
+        settings_log_frame = ttk.LabelFrame(settings_wrap, text=" Kết quả kiểm tra (Hub / VPN) ", padding=8)
+        settings_log_frame.pack(fill="both", expand=True, pady=(12, 0))
+        self.txt_settings_log = tk.Text(
+            settings_log_frame,
+            height=8,
+            bg="#0f172a",
+            fg="#e2e8f0",
+            insertbackground="#e2e8f0",
+            font=("Consolas", 9),
+            wrap="word",
+            relief="flat",
+        )
+        self.txt_settings_log.tag_configure("ok", foreground="#22c55e", font=("Consolas", 9, "bold"))
+        self.txt_settings_log.tag_configure("err", foreground="#f87171", font=("Consolas", 9, "bold"))
+        st_log_scroll = ttk.Scrollbar(settings_log_frame, orient="vertical", command=self.txt_settings_log.yview)
+        self.txt_settings_log.configure(yscrollcommand=st_log_scroll.set)
+        self.txt_settings_log.pack(side="left", fill="both", expand=True)
+        st_log_scroll.pack(side="right", fill="y")
 
         self._build_stats_tab(tab_stats)
 
@@ -2464,6 +2485,23 @@ class App:
         self._refresh_vpn_info()
         self._log(f"Đã lưu cấu hình: {CONFIG_PATH}")
 
+    def _settings_log(self, message: str, level: str = "") -> None:
+        stamped = self._stamp_log(message)
+        self._log_threadsafe(stamped)
+
+        def _append() -> None:
+            if not hasattr(self, "txt_settings_log"):
+                return
+            tag = ()
+            if level == "ok":
+                tag = ("ok",)
+            elif level == "err":
+                tag = ("err",)
+            self.txt_settings_log.insert("end", stamped + "\n", tag)
+            self.txt_settings_log.see("end")
+
+        self.root.after(0, _append)
+
     def _test_vpn(self) -> None:
         if self.running:
             return
@@ -2472,6 +2510,7 @@ class App:
         self._refresh_vpn_info()
         self.btn_vpn_test.configure(state="disabled")
         is_wg = self.var_vpn_proto.get() == "wg"
+        self._settings_log(f"[TEST {'WG' if is_wg else 'VPN'}] Đang kiểm tra kết nối IP...")
 
         def _worker() -> None:
             try:
@@ -2487,9 +2526,10 @@ class App:
                     pool.validate()
                     tunnel = pool.acquire(max_tries=1)
                     try:
-                        self._log_threadsafe(
+                        self._settings_log(
                             f"[TEST WG] Thành công: {tunnel.name} -> Exit IP {tunnel.exit_ip} "
-                            f"(proxy nội bộ {tunnel.proxy_url}, máy thật giữ nguyên IP!)"
+                            f"(proxy nội bộ {tunnel.proxy_url}, máy thật giữ nguyên IP!)",
+                            level="ok",
                         )
                     finally:
                         pool.release(tunnel)
@@ -2512,12 +2552,12 @@ class App:
                 mgr.validate()
                 name, ip = mgr.rotate(max_tries=1)
                 self.test_vpn = mgr
-                self._log_threadsafe(f"[TEST VPN] Thành công: {name} -> IP {ip}")
+                self._settings_log(f"[TEST VPN] Thành công: {name} -> IP {ip}", level="ok")
                 self.root.after(0, lambda: self.btn_vpn_off.configure(state="normal"))
             except (VPNError, WGError) as exc:
-                self._log_threadsafe(f"[TEST VPN] Lỗi: {exc}")
+                self._settings_log(f"[TEST VPN] Lỗi: {exc}", level="err")
             except Exception as exc:
-                self._log_threadsafe(f"[TEST VPN] Lỗi: {exc}")
+                self._settings_log(f"[TEST VPN] Lỗi: {exc}", level="err")
             finally:
                 self.root.after(0, lambda: self.btn_vpn_test.configure(state="normal"))
 
@@ -2533,9 +2573,9 @@ class App:
         def _worker() -> None:
             try:
                 mgr.disconnect()
-                self._log_threadsafe("[TEST VPN] Đã ngắt kết nối VPN.")
+                self._settings_log("[TEST VPN] Đã ngắt kết nối VPN.")
             except Exception as exc:
-                self._log_threadsafe(f"[TEST VPN] Lỗi ngắt VPN: {exc}")
+                self._settings_log(f"[TEST VPN] Lỗi ngắt VPN: {exc}", level="err")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2823,7 +2863,8 @@ class App:
             base = "https://" + base
         key = (cfg.hub_api_key or "").strip()
         self.btn_hub_test.configure(state="disabled")
-        self._log(f"[HUB] Đang kiểm tra kết nối {base} ...")
+        self.lbl_hub_status.configure(text=f"Đang kiểm tra kết nối {base} ...", foreground="#0369a1")
+        self._settings_log(f"[HUB] Đang kiểm tra kết nối {base} ...")
 
         def _work() -> None:
             try:
@@ -2837,13 +2878,17 @@ class App:
                     alive = d.get("alive_accounts", "?")
                     total = d.get("total_accounts", "?")
                     avail = d.get("available_slots", "?")
-                    self._log_threadsafe(
-                        f"[HUB] KẾT NỐI OK ({base}) — Tổng: {total} TK | Sống: {alive} | Slot rảnh: {avail}"
-                    )
+                    msg = f"[HUB] KẾT NỐI OK ({base}) — Tổng: {total} TK | Sống: {alive} | Slot rảnh: {avail}"
+                    self._settings_log(msg, level="ok")
+                    self.root.after(0, lambda m=msg: self.lbl_hub_status.configure(text=m, foreground="#15803d"))
                 else:
-                    self._log_threadsafe(f"[HUB] ! Lỗi HTTP {r.status_code}: {r.text[:140]}")
+                    msg = f"[HUB] ! Lỗi HTTP {r.status_code}: {r.text[:140]}"
+                    self._settings_log(msg, level="err")
+                    self.root.after(0, lambda m=msg: self.lbl_hub_status.configure(text=m, foreground="#b91c1c"))
             except Exception as exc:
-                self._log_threadsafe(f"[HUB] ! Không kết nối được {base}: {exc}")
+                msg = f"[HUB] ! Không kết nối được {base}: {exc}"
+                self._settings_log(msg, level="err")
+                self.root.after(0, lambda m=msg: self.lbl_hub_status.configure(text=m, foreground="#b91c1c"))
             finally:
                 self.root.after(0, lambda: self.btn_hub_test.configure(state="normal"))
 
@@ -2857,10 +2902,10 @@ class App:
             client_id=cfg.wg_client_id,
         )
         if not client.enabled:
-            self._log("[VPN HUB] ! Chưa cấu hình Hub URL hoặc Hub API Key.")
+            self._settings_log("[VPN HUB] ! Chưa cấu hình Hub URL hoặc Hub API Key.", level="err")
             return
         self.btn_vpn_hub.configure(state="disabled")
-        self._log(f"[VPN HUB] Đang kiểm tra trạng thái mượn VPN trên {client.base} ...")
+        self._settings_log(f"[VPN HUB] Đang kiểm tra trạng thái mượn VPN trên {client.base} ...")
 
         def _work() -> None:
             try:
@@ -2878,13 +2923,17 @@ class App:
                         f"{cid} ({len(vpns)}): {', '.join(vpns)}"
                         for cid, vpns in sorted(by_client.items())
                     ]
-                    self._log_threadsafe(
-                        f"[VPN HUB] Đang giữ {active}/{total_cap} VPN{acct_txt} (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts)
+                    self._settings_log(
+                        f"[VPN HUB] Đang giữ {active}/{total_cap} VPN{acct_txt} (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts),
+                        level="ok",
                     )
                 else:
-                    self._log_threadsafe(f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/{total_cap}, chờ xả UDP: {cd_cnt}).")
+                    self._settings_log(
+                        f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/{total_cap}, chờ xả UDP: {cd_cnt}).",
+                        level="ok",
+                    )
             except Exception as exc:
-                self._log_threadsafe(f"[VPN HUB] ! {exc}")
+                self._settings_log(f"[VPN HUB] ! {exc}", level="err")
             finally:
                 self.root.after(0, lambda: self.btn_vpn_hub.configure(state="normal"))
 
