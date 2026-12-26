@@ -86,6 +86,10 @@ class App:
         self._gmail_empty_label: ttk.Label | None = None
         self._sleeping_gmails: set[str] = set()
         self._last_wake_poll_ts = time.time()
+        self._last_bal_poll_ts = 0.0
+        self._last_refill_seen_len = 0
+        self._provider_prices: dict[str, int] = {"gmail94": 550, "shopmailmmo": 500, "otpcodesms": 650}
+        self._provider_bal_busy = False
         self.vpn_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
         root.title(APP_TITLE)
@@ -97,8 +101,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(200, self._drain_log)
         self._log("Sẵn sàng. Kiểm tra cấu hình rồi bấm BẮT ĐẦU.")
-        if (self.var_cs_key.get() or "").strip():
-            self.root.after(500, self._check_otpcodesms)
+        self.root.after(600, self._refresh_all_balances)
 
     # ------------------------------------------------------------ ui
     def _build_style(self) -> None:
@@ -394,56 +397,64 @@ class App:
         g94_row = ttk.Frame(mail)
         g94_row.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(g94_row, text="Gmail94 Key:", foreground="#0369a1").pack(side="left")
-        self.ent_g94_key = ttk.Entry(g94_row, textvariable=self.var_g94_key, width=14, show="*")
+        self.ent_g94_key = ttk.Entry(g94_row, textvariable=self.var_g94_key, width=10, show="*")
         self.ent_g94_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(g94_row, text="Hiện", variable=self.var_g94_show, command=self._toggle_gmail94_key).pack(side="left", padx=(0, 4))
-        self.btn_g94_check = ttk.Button(g94_row, text="Check dư", command=self._check_gmail94)
+        self.lbl_g94_bal = ttk.Label(g94_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_g94_bal.pack(side="left", padx=(0, 4))
+        ttk.Checkbutton(g94_row, text="Hiện", variable=self.var_g94_show, command=self._toggle_gmail94_key).pack(side="left", padx=(0, 3))
+        self.btn_g94_check = ttk.Button(g94_row, text="Check dư", width=10, command=self._check_gmail94)
         self.btn_g94_check.pack(side="right")
 
         g94_rent_row = ttk.Frame(mail)
         g94_rent_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=2)
-        ttk.Label(g94_rent_row, text="MUSE.AI (500đ)", foreground="#0369a1").pack(side="left")
+        self.lbl_g94_price = ttk.Label(g94_rent_row, text="MUSE.AI (550đ)", foreground="#0369a1")
+        self.lbl_g94_price.pack(side="left")
         ttk.Checkbutton(
             g94_rent_row,
-            text="Tự thuê bù Gmail94",
+            text="Tự bù Gmail94",
             variable=self.var_g94_auto_refill,
             command=self._on_g94_auto_refill_toggle,
         ).pack(side="left", padx=(8, 6))
         ttk.Label(g94_rent_row, text="SL:").pack(side="left")
         ttk.Entry(g94_rent_row, textvariable=self.var_g94_qty, width=3).pack(side="left", padx=(3, 6))
-        self.btn_g94_rent = ttk.Button(g94_rent_row, text="Thuê Gmail94", command=self._rent_gmail94)
+        self.btn_g94_rent = ttk.Button(g94_rent_row, text="Thuê Gmail94", width=13, command=self._rent_gmail94)
         self.btn_g94_rent.pack(side="right")
 
         smm_row = ttk.Frame(mail)
         smm_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(smm_row, text="ShopMailMMO Key:", foreground="#0f766e").pack(side="left")
-        self.ent_smm_key = ttk.Entry(smm_row, textvariable=self.var_smm_key, width=14, show="*")
+        ttk.Label(smm_row, text="ShopMMO Key:", foreground="#0f766e").pack(side="left")
+        self.ent_smm_key = ttk.Entry(smm_row, textvariable=self.var_smm_key, width=10, show="*")
         self.ent_smm_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(smm_row, text="Hiện", variable=self.var_smm_show, command=self._toggle_shopmailmmo_key).pack(side="left", padx=(0, 4))
-        self.btn_smm_check = ttk.Button(smm_row, text="Check kho/dư", command=self._check_shopmailmmo)
+        self.lbl_smm_bal = ttk.Label(smm_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_smm_bal.pack(side="left", padx=(0, 4))
+        ttk.Checkbutton(smm_row, text="Hiện", variable=self.var_smm_show, command=self._toggle_shopmailmmo_key).pack(side="left", padx=(0, 3))
+        self.btn_smm_check = ttk.Button(smm_row, text="Check kho", width=10, command=self._check_shopmailmmo)
         self.btn_smm_check.pack(side="right")
 
         smm_rent_row = ttk.Frame(mail)
         smm_rent_row.grid(row=7, column=0, columnspan=3, sticky="we", pady=2)
-        ttk.Label(smm_rent_row, text="MUSE.AI (500đ)", foreground="#0f766e").pack(side="left")
+        self.lbl_smm_price = ttk.Label(smm_rent_row, text="MUSE.AI (500đ)", foreground="#0f766e")
+        self.lbl_smm_price.pack(side="left")
         ttk.Checkbutton(
             smm_rent_row,
-            text="Tự thuê bù ShopMailMMO",
+            text="Tự bù ShopMMO",
             variable=self.var_smm_auto_refill,
             command=self._on_smm_auto_refill_toggle,
         ).pack(side="left", padx=(8, 6))
         ttk.Label(smm_rent_row, text="SL:").pack(side="left")
         ttk.Entry(smm_rent_row, textvariable=self.var_smm_qty, width=3).pack(side="left", padx=(3, 6))
-        self.btn_smm_rent = ttk.Button(smm_rent_row, text="Thuê ShopMMO", command=self._rent_shopmailmmo)
+        self.btn_smm_rent = ttk.Button(smm_rent_row, text="Thuê ShopMMO", width=13, command=self._rent_shopmailmmo)
         self.btn_smm_rent.pack(side="right")
 
         cs_row = ttk.Frame(mail)
         cs_row.grid(row=8, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(cs_row, text="CodeSMS Key:", foreground="#c2410c").pack(side="left")
-        self.ent_cs_key = ttk.Entry(cs_row, textvariable=self.var_cs_key, width=14, show="*")
+        self.ent_cs_key = ttk.Entry(cs_row, textvariable=self.var_cs_key, width=10, show="*")
         self.ent_cs_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(cs_row, text="Hiện", variable=self.var_cs_show, command=self._toggle_otpcodesms_key).pack(side="left", padx=(0, 4))
-        self.btn_cs_check = ttk.Button(cs_row, text="Check dư / DV", command=self._check_otpcodesms)
+        self.lbl_cs_bal = ttk.Label(cs_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_cs_bal.pack(side="left", padx=(0, 4))
+        ttk.Checkbutton(cs_row, text="Hiện", variable=self.var_cs_show, command=self._toggle_otpcodesms_key).pack(side="left", padx=(0, 3))
+        self.btn_cs_check = ttk.Button(cs_row, text="Check DV", width=10, command=self._check_otpcodesms)
         self.btn_cs_check.pack(side="right")
 
         cs_rent_row = ttk.Frame(mail)
@@ -452,7 +463,7 @@ class App:
             cs_rent_row,
             textvariable=self.var_cs_ver,
             values=OTPCODESMS_VERSIONS,
-            width=4,
+            width=3,
             state="readonly",
         )
         self.cmb_cs_ver.pack(side="left", padx=(0, 4))
@@ -462,33 +473,33 @@ class App:
             cs_rent_row,
             textvariable=self.var_cs_service,
             values=(),
-            width=14,
+            width=12,
         )
-        self.cmb_cs_service.pack(side="left", fill="x", expand=True, padx=(3, 5))
+        self.cmb_cs_service.pack(side="left", fill="x", expand=True, padx=(3, 4))
         ttk.Checkbutton(
             cs_rent_row,
-            text="Tự bù CodeSMS",
+            text="Tự bù CS",
             variable=self.var_cs_auto_refill,
             command=self._on_cs_auto_refill_toggle,
-        ).pack(side="left", padx=(0, 5))
+        ).pack(side="left", padx=(0, 4))
         ttk.Label(cs_rent_row, text="SL:").pack(side="left")
-        ttk.Entry(cs_rent_row, textvariable=self.var_cs_qty, width=3).pack(side="left", padx=(2, 5))
-        self.btn_cs_rent = ttk.Button(cs_rent_row, text="Thuê CodeSMS", command=self._rent_otpcodesms)
+        ttk.Entry(cs_rent_row, textvariable=self.var_cs_qty, width=3).pack(side="left", padx=(2, 4))
+        self.btn_cs_rent = ttk.Button(cs_rent_row, text="Thuê CodeSMS", width=13, command=self._rent_otpcodesms)
         self.btn_cs_rent.pack(side="right")
 
         aptm_row = ttk.Frame(mail)
         aptm_row.grid(row=10, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(aptm_row, text="API aptm:").pack(side="left")
-        ttk.Entry(aptm_row, textvariable=self.var_mail_api, width=20).pack(side="left", fill="x", expand=True, padx=(4, 8))
+        ttk.Entry(aptm_row, textvariable=self.var_mail_api, width=16).pack(side="left", fill="x", expand=True, padx=(4, 6))
         ttk.Label(aptm_row, text="Admin:").pack(side="left")
-        ttk.Entry(aptm_row, textvariable=self.var_mail_admin, width=18).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Entry(aptm_row, textvariable=self.var_mail_admin, width=14).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         alias_ref = ttk.Frame(mail)
         alias_ref.grid(row=11, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(alias_ref, text="Domain:").pack(side="left")
-        ttk.Entry(alias_ref, textvariable=self.var_mail_domain, width=12).pack(side="left", fill="x", expand=True, padx=(4, 6))
+        ttk.Entry(alias_ref, textvariable=self.var_mail_domain, width=10).pack(side="left", fill="x", expand=True, padx=(4, 6))
         ttk.Label(alias_ref, text="Mã mời:").pack(side="left")
-        ttk.Entry(alias_ref, textvariable=self.var_referral, width=9).pack(side="left", padx=(4, 6))
+        ttk.Entry(alias_ref, textvariable=self.var_referral, width=8).pack(side="left", padx=(4, 4))
         ttk.Checkbutton(
             alias_ref,
             text="Auto Mời",
@@ -1749,6 +1760,104 @@ class App:
             self.var_cs_auto_refill.set(False)
         self._sync_live_auto_refill()
 
+    @staticmethod
+    def _format_bal_badge(balance: int | None, unit_price: int = 0) -> tuple[str, str]:
+        if balance is None:
+            return "Dư: --", "#64748b"
+        bal_s = f"{int(balance):,}".replace(",", ".") + "đ"
+        if unit_price > 0:
+            cnt = max(0, int(balance) // int(unit_price))
+            fg = "#b91c1c" if cnt < 5 else "#15803d"
+            return f"Dư: {bal_s} (~{cnt} mail)", fg
+        return f"Dư: {bal_s}", "#0369a1"
+
+    def _set_provider_balance(self, provider: str, balance: int | None, unit_price: int = 0) -> None:
+        if unit_price and unit_price > 0:
+            self._provider_prices[provider] = int(unit_price)
+        eff_price = int(self._provider_prices.get(provider, 0) or 0)
+        txt, fg = self._format_bal_badge(balance, eff_price)
+        if provider == "gmail94" and hasattr(self, "lbl_g94_bal"):
+            self.lbl_g94_bal.configure(text=txt, foreground=fg)
+            if eff_price > 0 and hasattr(self, "lbl_g94_price"):
+                self.lbl_g94_price.configure(text=f"MUSE.AI ({eff_price:,}đ)")
+        elif provider == "shopmailmmo" and hasattr(self, "lbl_smm_bal"):
+            self.lbl_smm_bal.configure(text=txt, foreground=fg)
+            if eff_price > 0 and hasattr(self, "lbl_smm_price"):
+                self.lbl_smm_price.configure(text=f"MUSE.AI ({eff_price:,}đ)")
+        elif provider == "otpcodesms" and hasattr(self, "lbl_cs_bal"):
+            self.lbl_cs_bal.configure(text=txt, foreground=fg)
+
+    def _refresh_all_balances(self) -> None:
+        if self._provider_bal_busy:
+            return
+        g94_key = (self.var_g94_key.get() or "").strip()
+        smm_key = (self.var_smm_key.get() or "").strip()
+        cs_key = (self.var_cs_key.get() or "").strip()
+        cs_ver = normalize_version(self.var_cs_ver.get())
+        cs_svc = self._selected_otpcodesms_service() or "museai"
+        g94_base = self.cfg.gmail94_api_base
+        smm_base = self.cfg.shopmailmmo_api_base
+        cs_base = self.cfg.otpcodesms_api_base
+        if not (g94_key or smm_key or cs_key):
+            return
+        self._provider_bal_busy = True
+        self._last_bal_poll_ts = time.time()
+
+        def _worker() -> None:
+            try:
+                if g94_key:
+                    try:
+                        cli = Gmail94Client(g94_key, g94_base)
+                        bal = int(cli.profile().get("money") or 0)
+                        pr = self._provider_prices.get("gmail94", 550)
+                        try:
+                            svcs = cli.list_services()
+                            m = next((s for s in svcs if s.slug == "museai"), None)
+                            if m and int(m.price or 0) > 0:
+                                pr = int(m.price)
+                        except Exception:
+                            pass
+                        self.root.after(0, lambda b=bal, p=pr: self._set_provider_balance("gmail94", b, p))
+                    except Exception:
+                        pass
+                if smm_key:
+                    try:
+                        cli = ShopMailMMOClient(smm_key, smm_base)
+                        bal = int(cli.me().get("balance") or 0)
+                        pr = self._provider_prices.get("shopmailmmo", 500)
+                        try:
+                            st = cli.check_stock(self.cfg.shopmailmmo_service or "otp_gmail_museai")
+                            if int(st.get("price") or 0) > 0:
+                                pr = int(st["price"])
+                        except Exception:
+                            pass
+                        self.root.after(0, lambda b=bal, p=pr: self._set_provider_balance("shopmailmmo", b, p))
+                    except Exception:
+                        pass
+                if cs_key:
+                    try:
+                        cli = OtpCodeSmsClient(cs_key, cs_base)
+                        bal = int(cli.balance() or 0)
+                        svcs = cli.list_services(version=cs_ver)
+                        m = next((s for s in svcs if s["service"] == cs_svc), None) or next(
+                            (s for s in svcs if "muse" in (s["service"] + " " + s["name"]).lower()), None
+                        )
+                        pr = int(m["price"]) if (m and int(m.get("price") or 0) > 0) else self._provider_prices.get("otpcodesms", 650)
+
+                        def _upd_cs(b=bal, p=pr, v=cs_ver, items=svcs) -> None:
+                            if not self._cs_services_by_ver.get(v):
+                                self._cs_services_by_ver[v] = items
+                                self._refresh_cs_services_combo()
+                            self._set_provider_balance("otpcodesms", b, p)
+
+                        self.root.after(0, _upd_cs)
+                    except Exception:
+                        pass
+            finally:
+                self._provider_bal_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _toggle_otpcodesms_key(self) -> None:
         self.ent_cs_key.configure(show="" if self.var_cs_show.get() else "*")
 
@@ -1837,6 +1946,10 @@ class App:
                 def _upd() -> None:
                     self._cs_services_by_ver[ver] = services
                     self._refresh_cs_services_combo()
+                    sel_code = self._selected_otpcodesms_service()
+                    m_svc = next((s for s in services if s["service"] == sel_code), None)
+                    pr = int(m_svc["price"]) if (m_svc and int(m_svc.get("price") or 0) > 0) else 0
+                    self._set_provider_balance("otpcodesms", bal, pr)
                     self._on_otp_mode_change()
 
                 self.root.after(0, _upd)
@@ -1877,8 +1990,10 @@ class App:
                     raise OtpCodeSmsError("OtpCodeSMS không trả về tài khoản nào.")
                 added = append_otpcodesms_accounts(cfg.abs(cfg.otpcodesms_gmail_file), orders)
                 bal_txt = ""
+                bal_val = None
                 try:
-                    bal_txt = f" | còn dư {cli.balance():,}đ"
+                    bal_val = int(cli.balance())
+                    bal_txt = f" | còn dư {bal_val:,}đ"
                 except Exception:
                     pass
                 part_txt = f" | giao thiếu: {meta['partial_error']}" if meta.get("partial_error") else ""
@@ -1890,6 +2005,8 @@ class App:
                 )
 
                 def _refresh() -> None:
+                    if bal_val is not None:
+                        self._set_provider_balance("otpcodesms", bal_val)
                     self._load_gmail_list(saved_selection=new_addrs, sync_accounts=False)
                     self.var_otp_mode.set("auto")
                     save_config(self._collect())
@@ -1988,6 +2105,7 @@ class App:
                     f"[SHOPMAILMMO] TK: {me.get('email') or me.get('id') or 'OK'} | "
                     f"Số dư: {me['balance']:,}đ | {st['service']}: {st['price']:,}đ/mail | tồn kho: {st['stock']:,}"
                 )
+                self.root.after(0, lambda b=int(me["balance"]), p=int(st["price"]): self._set_provider_balance("shopmailmmo", b, p))
             except (ShopMailMMOFatalError, ShopMailMMOError, Exception) as exc:
                 self._log_threadsafe(f"[SHOPMAILMMO] ! {exc}")
             finally:
@@ -2017,8 +2135,10 @@ class App:
                     raise ShopMailMMOError("ShopMailMMO không trả về tài khoản nào.")
                 added = append_shopmailmmo_accounts(cfg.abs(cfg.shopmailmmo_gmail_file), orders)
                 bal_txt = ""
+                bal_val = None
                 try:
-                    bal_txt = f" | còn dư {cli.balance():,}đ"
+                    bal_val = int(cli.balance())
+                    bal_txt = f" | còn dư {bal_val:,}đ"
                 except Exception:
                     pass
                 new_addrs = [o.email for o in orders]
@@ -2029,6 +2149,8 @@ class App:
                 )
 
                 def _refresh() -> None:
+                    if bal_val is not None:
+                        self._set_provider_balance("shopmailmmo", bal_val)
                     self._load_gmail_list(saved_selection=new_addrs, sync_accounts=False)
                     self.var_otp_mode.set("auto")
                     save_config(self._collect())
@@ -2062,6 +2184,8 @@ class App:
                     f"[GMAIL94] TK: {prof.get('name') or prof.get('email') or 'OK'} | "
                     f"Số dư: {prof['money']:,}đ{price_txt}"
                 )
+                g94_p = int(muse.price) if muse else 0
+                self.root.after(0, lambda b=int(prof["money"]), p=g94_p: self._set_provider_balance("gmail94", b, p))
             except Exception as exc:
                 self._log_threadsafe(f"[GMAIL94] ! {exc}")
             finally:
@@ -3121,6 +3245,9 @@ class App:
                 rechecked_any = True
         if added_any or rechecked_any:
             self._update_gmail_count(sync_accounts=False)
+        if len(refilled) > self._last_refill_seen_len:
+            self._last_refill_seen_len = len(refilled)
+            self._refresh_all_balances()
         for email, lbl in list(self.gmail_count_labels.items()):
             tot = total_map.get(email, 0)
             ses = sess_map.get(email, 0)
@@ -3158,6 +3285,8 @@ class App:
             pass
         if self.running:
             self._refresh_session_stats()
+            if (time.time() - self._last_bal_poll_ts) >= 90.0:
+                self._refresh_all_balances()
         elif self._sleeping_gmails and (time.time() - self._last_wake_poll_ts) >= 60.0:
             self._last_wake_poll_ts = time.time()
             try:
