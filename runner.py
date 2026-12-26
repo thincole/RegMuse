@@ -17,10 +17,12 @@ from config import (
     append_gmail94_accounts,
     append_otpgmail_accounts,
     append_otpaptm_accounts,
+    append_otpcodesms_accounts,
     append_shopmailmmo_accounts,
     archive_dead_gmail94,
     archive_dead_otpgmail,
     archive_dead_otpaptm,
+    archive_dead_otpcodesms,
     archive_dead_shopmailmmo,
     clear_gmail_state,
     load_all_gmail_entries,
@@ -31,6 +33,7 @@ from config import (
     read_gmails,
     read_otpgmail_accounts,
     read_otpaptm_accounts,
+    read_otpcodesms_accounts,
     read_rental_timestamps,
     read_shopmailmmo_accounts,
     read_used,
@@ -45,6 +48,7 @@ from mailbox import Mailbox, RoutedMailbox, random_alias
 from noise_export import export_from_context, import_account_to_hub, snapshot_context_cookies
 from otpgmail import OtpGmailFatalError, OtpGmailMailbox
 from otpaptm import OtpAptmFatalError, OtpAptmMailbox, is_otpaptm_out_of_stock
+from otpcodesms import OtpCodeSmsFatalError, OtpCodeSmsMailbox, is_otpcodesms_out_of_stock
 from sheet import SheetWriter
 from shopmailmmo import ShopMailMMOFatalError, ShopMailMMOMailbox, is_out_of_stock_error
 from vpn import OpenVPNManager, VPNAuthError, VPNError
@@ -154,12 +158,25 @@ class Runner:
             if (self.otpaptm_accounts or self.otp_mode == "otpaptm" or (cfg.otpaptm_api_key or "").strip())
             else None
         )
+        self.otpcodesms_accounts = read_otpcodesms_accounts(cfg)
+        self.otpcodesms_mb: OtpCodeSmsMailbox | None = (
+            OtpCodeSmsMailbox(
+                api_key=cfg.otpcodesms_api_key,
+                base=cfg.otpcodesms_api_base,
+                accounts=self.otpcodesms_accounts,
+                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
+                timeout=cfg.mail_timeout_seconds,
+            )
+            if (self.otpcodesms_accounts or self.otp_mode == "otpcodesms" or (cfg.otpcodesms_api_key or "").strip())
+            else None
+        )
         self.mailbox = RoutedMailbox(
             self.direct_mb,
             otpgmail=self.otpgmail_mb,
             gmail94=self.gmail94_mb,
             shopmailmmo=self.shopmailmmo_mb,
             otpaptm=self.otpaptm_mb,
+            otpcodesms=self.otpcodesms_mb,
             mode=self.otp_mode,
             mail_domain=cfg.mail_domain,
             email_sources=self.email_sources,
@@ -329,10 +346,12 @@ class Runner:
             self.log(f"WG: đã tự bỏ tích {conf_name} khỏi config.json ({reason} / 0 OK) để lần sau không chọn lại")
 
     def _archive_spent_rental(self, email: str, reason: str) -> None:
-        """Tu dong day mail thue (OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail) da het han sang file *_expired.txt."""
+        """Tu dong day mail thue (OtpCodeSMS / OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail) da het han sang file *_expired.txt."""
         low = (email or "").strip().lower()
         try:
-            if low in self.otpaptm_accounts:
+            if low in self.otpcodesms_accounts:
+                archive_dead_otpcodesms(self.cfg, low, reason)
+            elif low in self.otpaptm_accounts:
                 archive_dead_otpaptm(self.cfg, low, reason)
             elif low in self.shopmailmmo_accounts:
                 archive_dead_shopmailmmo(self.cfg, low, reason)
@@ -344,10 +363,16 @@ class Runner:
             pass
 
     def _active_refill_provider(self) -> str:
-        """Tra ve nguon tu thue bu dang bat ('otpaptm' | 'shopmailmmo' | 'gmail94' | 'otpgmail' | '')."""
+        """Tra ve nguon tu thue bu dang bat ('otpcodesms' | 'otpaptm' | 'shopmailmmo' | 'gmail94' | 'otpgmail' | '')."""
         cfg = self.cfg
         if self._refill_exhausted or self.stop.is_set():
             return ""
+        cs_ready = (
+            bool(cfg.otpcodesms_auto_refill)
+            and bool((cfg.otpcodesms_api_key or "").strip())
+            and bool((cfg.otpcodesms_service or "").strip())
+            and self.otpcodesms_mb is not None
+        )
         oa_ready = (
             bool(cfg.otpaptm_auto_refill)
             and bool((cfg.otpaptm_api_key or "").strip())
@@ -368,11 +393,12 @@ class Runner:
             and bool((cfg.otpgmail_api_key or "").strip())
             and self.otpgmail_mb is not None
         )
-        order = ["otpaptm", "shopmailmmo", "gmail94", "otpgmail"]
+        order = ["otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail"]
         if self.otp_mode in order:
             order.remove(self.otp_mode)
             order.insert(0, self.otp_mode)
         flags = {
+            "otpcodesms": (cs_ready, int(cfg.otpcodesms_refill_max or 0)),
             "otpaptm": (oa_ready, int(cfg.otpaptm_refill_max or 0)),
             "shopmailmmo": (smm_ready, int(cfg.shopmailmmo_refill_max or 0)),
             "gmail94": (g94_ready, int(cfg.gmail94_refill_max or 0)),
@@ -388,7 +414,7 @@ class Runner:
         return bool(self._active_refill_provider())
 
     def _try_auto_refill_otpgmail(self, need_count: int = 0, exact_count: bool = False) -> list[str]:
-        """Thue bu mail OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail khi pool thieu (co canh kho khi tam het hang)."""
+        """Thue bu mail OtpCodeSMS / OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail khi pool thieu (co canh kho khi tam het hang)."""
         with self._refill_lock:
             provider = self._active_refill_provider()
             if not provider:
@@ -397,6 +423,90 @@ class Runner:
             if now < self._refill_next_try_at:
                 return []
             cfg = self.cfg
+
+            if provider == "otpcodesms":
+                assert self.otpcodesms_mb is not None
+                max_cap = max(0, int(cfg.otpcodesms_refill_max or 0))
+                base_qty = max(1, int(cfg.otpcodesms_refill_qty or 1))
+                qty = int(need_count) if (exact_count and need_count > 0) else (
+                    max(base_qty, int(need_count)) if need_count > 0 else base_qty
+                )
+                if max_cap > 0:
+                    left = max_cap - self._refilled_count
+                    if left <= 0:
+                        self._refill_exhausted = True
+                        self.log(f"! [TỰ THUÊ BÙ OtpCodeSMS] Đã chạm trần {max_cap} mail/lượt chạy — dừng thuê thêm.")
+                        return []
+                    qty = min(qty, left)
+                ver = (cfg.otpcodesms_version or "v1").strip().lower() or "v1"
+                svc = (cfg.otpcodesms_service or "").strip()
+                dom = (cfg.otpcodesms_domain or "gmail.com").strip().lower() or "gmail.com"
+                self.log(f"[TỰ THUÊ BÙ OtpCodeSMS] Pool thiếu mail -> đang thuê thêm {qty} Gmail ({ver.upper()}, dv={svc})...")
+                try:
+                    orders, meta = self.otpcodesms_mb.client.rent(
+                        service=svc,
+                        version=ver,
+                        domain=dom,
+                        count=qty,
+                    )
+                except OtpCodeSmsFatalError as exc:
+                    self._refill_exhausted = True
+                    self.log(f"! [TỰ THUÊ BÙ OtpCodeSMS] Tắt thuê bù ({exc}) -> tiếp tục chạy nốt các Gmail còn trong pool.")
+                    return []
+                except Exception as exc:
+                    if is_otpcodesms_out_of_stock(str(exc)):
+                        self._refill_consec_err = 0
+                        self._refill_next_try_at = time.time() + 30.0
+                        self.log(f"! [CANH KHO OtpCodeSMS] Kho tạm hết hàng ({exc}) -> canh thử lại sau 30s")
+                        return []
+                    self._refill_consec_err += 1
+                    if self._refill_consec_err >= 5:
+                        self._refill_exhausted = True
+                        self.log(f"! [TỰ THUÊ BÙ OtpCodeSMS] Lỗi 5 lần liên tiếp ({exc}) -> dừng thuê thêm.")
+                    else:
+                        wait_s = min(20.0 * self._refill_consec_err, 120.0)
+                        self._refill_next_try_at = time.time() + wait_s
+                        self.log(f"! [TỰ THUÊ BÙ OtpCodeSMS] Lỗi lần {self._refill_consec_err}/5 ({exc}) -> thử lại sau {int(wait_s)}s")
+                    return []
+
+                if not orders:
+                    self._refill_next_try_at = time.time() + 15.0
+                    self.log("! [CANH KHO OtpCodeSMS] Không trả về mail nào -> thử lại sau 15s")
+                    return []
+
+                self._refill_consec_err = 0
+                self._refilled_count += len(orders)
+                if meta.get("fatal_error"):
+                    self._refill_exhausted = True
+                    self.log(f"! [TỰ THUÊ BÙ OtpCodeSMS] Tắt thuê bù sau khi giao thiếu ({meta['fatal_error']})")
+                else:
+                    self._refill_next_try_at = time.time() + self.REFILL_MIN_INTERVAL_SEC
+                append_otpcodesms_accounts(cfg.abs(cfg.otpcodesms_gmail_file), orders)
+                added_emails: list[str] = []
+                for o in orders:
+                    addr = o.email.strip().lower()
+                    self.otpcodesms_accounts[addr] = o
+                    self.email_sources[addr] = "otpcodesms"
+                    self.mailbox.email_sources[addr] = "otpcodesms"
+                    added_emails.append(addr)
+                self.otpcodesms_mb.add_accounts(orders)
+                now_rent = int(time.time())
+                with self._counter_lock:
+                    for addr in added_emails:
+                        self._gmail_rented_at[addr] = now_rent
+                        self._refilled_emails.append((addr, "otpcodesms"))
+                bal_txt = ""
+                try:
+                    bal_txt = f", còn dư {self.otpcodesms_mb.client.balance():,}đ"
+                except Exception:
+                    pass
+                part_txt = f" | giao thiếu: {meta['partial_error']}" if meta.get("partial_error") else ""
+                cap_txt = f"{self._refilled_count}/{max_cap}" if max_cap > 0 else f"{self._refilled_count}/∞"
+                self.log(
+                    f"[TỰ THUÊ BÙ OtpCodeSMS] Đã thuê thêm {len(orders)} mail ({ver.upper()}, đã bù {cap_txt}, {meta['total_vnd']:,}đ{bal_txt}{part_txt}): "
+                    + ", ".join(added_emails)
+                )
+                return added_emails
 
             if provider == "otpaptm":
                 assert self.otpaptm_mb is not None
@@ -761,6 +871,18 @@ class Runner:
             self.total = total
 
         needed_modes = {self._email_otp_mode(m) for m in pool}
+        if "otpcodesms" in needed_modes:
+            has_cs_key = bool((cfg.otpcodesms_api_key or "").strip())
+            missing_cs = [
+                m for m in pool
+                if self._email_otp_mode(m) == "otpcodesms" and (m not in self.otpcodesms_accounts or not has_cs_key)
+            ]
+            if missing_cs:
+                self.log(
+                    f"! Có {len(missing_cs)} mail chế độ OtpCodeSMS nhưng thiếu API Key hoặc request_id ({missing_cs[0]}). "
+                    "Hãy nhập CodeSMS Key rồi bấm 'Thuê CodeSMS'."
+                )
+                return {"ok": 0, "fail": 0, "total": 0}
         if "otpaptm" in needed_modes:
             has_oa_key = bool((cfg.otpaptm_api_key or "").strip())
             missing_oa = [
@@ -876,6 +998,7 @@ class Runner:
             else:
                 self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
         n_direct = sum(1 for m in pool if self._email_otp_mode(m) == "direct")
+        n_cs = sum(1 for m in pool if self._email_otp_mode(m) == "otpcodesms")
         n_oa = sum(1 for m in pool if self._email_otp_mode(m) == "otpaptm")
         n_smm = sum(1 for m in pool if self._email_otp_mode(m) == "shopmailmmo")
         n_g94 = sum(1 for m in pool if self._email_otp_mode(m) == "gmail94")
@@ -883,6 +1006,8 @@ class Runner:
         parts: list[str] = []
         if n_direct:
             parts.append(f"{n_direct} mail thật -> {cfg.mail_admin}")
+        if n_cs:
+            parts.append(f"{n_cs} OtpCodeSMS -> API")
         if n_oa:
             parts.append(f"{n_oa} OtpAPTM iCloud -> API v1")
         if n_smm:
@@ -899,7 +1024,13 @@ class Runner:
             refill_prov = self._active_refill_provider()
             tgt_live = self._target_live_mails(workers)
             reserve_cnt = max(0, workers - tgt_live)
-            if refill_prov == "otpaptm":
+            if refill_prov == "otpcodesms":
+                cap_txt = str(int(cfg.otpcodesms_refill_max)) if int(cfg.otpcodesms_refill_max or 0) > 0 else "không giới hạn"
+                self.log(
+                    f"Tự thuê bù OtpCodeSMS: BẬT ({(cfg.otpcodesms_version or 'v1').upper()}/{cfg.otpcodesms_service}, "
+                    f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
+                )
+            elif refill_prov == "otpaptm":
                 cap_txt = str(int(cfg.otpaptm_refill_max)) if int(cfg.otpaptm_refill_max or 0) > 0 else "không giới hạn"
                 self.log(
                     f"Tự thuê bù OtpAPTM: BẬT (@icloud.com, "
@@ -1790,6 +1921,7 @@ class Runner:
             job_otp_mode = self._email_otp_mode(job.email)
             otp_tag = {
                 "direct": "aptm",
+                "otpcodesms": "OtpCodeSMS API",
                 "otpaptm": "OtpAPTM iCloud",
                 "shopmailmmo": "ShopMailMMO API",
                 "gmail94": "Gmail94 API",
@@ -1870,7 +2002,7 @@ class Runner:
                 self._gmail_last_ok[low_m] = time.strftime("%d/%m %H:%M")
             self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
             return ("ok", None, "")
-        except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError) as exc:
+        except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError) as exc:
             last_message = str(exc)
             self._log_job(job, f"LỖI API MAIL: {last_message}")
             self.stop.set()
@@ -1902,7 +2034,10 @@ class Runner:
                     pass
 
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
-        if job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
+        if job.email.lower() in self.otpcodesms_accounts and self._is_otpgmail_dead(last_message):
+            if archive_dead_otpcodesms(self.cfg, job.email, last_message):
+                self._log_job(job, "đã loại mail OtpCodeSMS hết hạn/hủy khỏi pool -> otpcodesms_expired.txt")
+        elif job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_otpaptm(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail OtpAPTM hết hạn/hủy khỏi pool -> otpaptm_expired.txt")
         elif job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):
@@ -2090,6 +2225,7 @@ class Runner:
                 job_otp_mode = self._email_otp_mode(job.email)
                 otp_tag = {
                     "direct": "aptm",
+                    "otpcodesms": "OtpCodeSMS API",
                     "otpaptm": "OtpAPTM iCloud",
                     "shopmailmmo": "ShopMailMMO API",
                     "otpgmail": "OtpGmail API",
@@ -2175,7 +2311,7 @@ class Runner:
                 self._log_job(job, f"LỖI VPN AUTH: {last_message}")
                 self.stop.set()
                 break
-            except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError) as exc:
+            except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError) as exc:
                 last_message = str(exc)
                 self._log_job(job, f"LỖI API MAIL: {last_message}")
                 self.stop.set()
@@ -2259,7 +2395,10 @@ class Runner:
         if self.vpn is not None:
             self._vpn_uses = max(self._vpn_uses + 1, int(self.cfg.vpn_rotate_every))
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
-        if job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
+        if job.email.lower() in self.otpcodesms_accounts and self._is_otpgmail_dead(last_message):
+            if archive_dead_otpcodesms(self.cfg, job.email, last_message):
+                self._log_job(job, "đã loại mail OtpCodeSMS hết hạn/hủy khỏi pool -> otpcodesms_expired.txt")
+        elif job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_otpaptm(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail OtpAPTM hết hạn/hủy khỏi pool -> otpaptm_expired.txt")
         elif job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):

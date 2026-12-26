@@ -149,6 +149,8 @@ class Mailbox:
 class RoutedMailbox:
     """Dieu phoi doc OTP theo tung email:
     - @aptm.io.vn (admin hoac alias Meta) luon doc qua aptm.io.vn.
+    - OtpCodeSMS ('otpcodesms') -> doc qua otpcodesms.site API (Gmail V1-V5).
+    - OtpAPTM ('otpaptm') -> doc qua otp.aptm.io.vn API v1.
     - ShopMailMMO ('shopmailmmo') -> doc qua ShopMailMMO API v2.
     - Gmail94 ('gmail94') -> doc qua Gmail94 API.
     - OtpGmail ('otpgmail') -> doc qua OtpGmail API / proxyUrl.
@@ -162,6 +164,7 @@ class RoutedMailbox:
         gmail94: object | None = None,
         shopmailmmo: object | None = None,
         otpaptm: object | None = None,
+        otpcodesms: object | None = None,
         mode: str = "auto",
         mail_domain: str = "aptm.io.vn",
         email_sources: dict[str, str] | None = None,
@@ -171,6 +174,7 @@ class RoutedMailbox:
         self.gmail94 = gmail94
         self.shopmailmmo = shopmailmmo
         self.otpaptm = otpaptm
+        self.otpcodesms = otpcodesms
         self.mode = (mode or "auto").strip().lower()
         self.mail_domain = (mail_domain or "aptm.io.vn").strip().lower().lstrip("@")
         self.email_sources: dict[str, str] = {
@@ -185,6 +189,8 @@ class RoutedMailbox:
             return "direct"
         if self.mode == "direct":
             return "direct"
+        if self.mode == "otpcodesms":
+            return "otpcodesms"
         if self.mode == "otpaptm":
             return "otpaptm"
         if self.mode == "shopmailmmo":
@@ -195,6 +201,13 @@ class RoutedMailbox:
             return "otpgmail"
         # mode == 'auto'
         src = self.email_sources.get(addr, "direct")
+        if src == "otpcodesms" or (
+            self.otpcodesms is not None
+            and hasattr(self.otpcodesms, "has_account")
+            and self.otpcodesms.has_account(addr)  # type: ignore[attr-defined]
+        ):
+            if self.otpcodesms is not None:
+                return "otpcodesms"
         if src == "otpaptm" or (
             self.otpaptm is not None
             and hasattr(self.otpaptm, "has_account")
@@ -227,6 +240,8 @@ class RoutedMailbox:
 
     def _pick(self, address: str):
         resolved = self.resolve_mode(address)
+        if resolved == "otpcodesms" and self.otpcodesms is not None:
+            return self.otpcodesms
         if resolved == "otpaptm" and self.otpaptm is not None:
             return self.otpaptm
         if resolved == "shopmailmmo" and self.shopmailmmo is not None:
@@ -239,6 +254,8 @@ class RoutedMailbox:
 
     def reset_session(self) -> None:
         self.direct.reset_session()
+        if self.otpcodesms is not None and hasattr(self.otpcodesms, "reset_session"):
+            self.otpcodesms.reset_session()  # type: ignore[attr-defined]
         if self.otpaptm is not None and hasattr(self.otpaptm, "reset_session"):
             self.otpaptm.reset_session()  # type: ignore[attr-defined]
         if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "reset_session"):
@@ -250,6 +267,8 @@ class RoutedMailbox:
 
     def set_abort_event(self, ev: threading.Event | None) -> None:
         self.direct.set_abort_event(ev)
+        if self.otpcodesms is not None and hasattr(self.otpcodesms, "set_abort_event"):
+            self.otpcodesms.set_abort_event(ev)  # type: ignore[attr-defined]
         if self.otpaptm is not None and hasattr(self.otpaptm, "set_abort_event"):
             self.otpaptm.set_abort_event(ev)  # type: ignore[attr-defined]
         if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "set_abort_event"):
