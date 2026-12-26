@@ -421,8 +421,9 @@ class Runner:
                     return []
                 except Exception as exc:
                     if is_otpaptm_out_of_stock(str(exc)):
-                        self._refill_next_try_at = time.time() + 15.0
-                        self.log(f"! [CANH KHO OtpAPTM] Kho tạm hết hàng ({exc}) -> canh thử lại sau 15s")
+                        self._refill_consec_err = 0
+                        self._refill_next_try_at = time.time() + 30.0
+                        self.log(f"! [CANH KHO OtpAPTM] Kho tạm hết hàng ({exc}) -> canh thử lại sau 30s")
                         return []
                     self._refill_consec_err += 1
                     if self._refill_consec_err >= 5:
