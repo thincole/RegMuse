@@ -192,7 +192,9 @@ class Runner:
         self.wg_pool: WireGuardPool | None = None
         if cfg.wg_enabled:
             lease_client = None
-            if getattr(cfg, "wg_hub_lease", True) and (cfg.hub_url or "").strip() and (cfg.hub_api_key or "").strip():
+            vpn_db_url = (getattr(cfg, "vpn_db_url", "") or "https://db.aptm.io.vn").strip()
+            vpn_db_key = (getattr(cfg, "vpn_db_api_key", "") or "shopee_secret_2026").strip()
+            if getattr(cfg, "wg_hub_lease", True) and ((vpn_db_url and vpn_db_key) or ((cfg.hub_url or "").strip() and (cfg.hub_api_key or "").strip())):
                 lease_client = HubVpnLeaseClient(
                     hub_url=cfg.hub_url,
                     api_key=cfg.hub_api_key,
@@ -202,6 +204,9 @@ class Runner:
                     max_per_account=9,
                     max_per_client_account=WireGuardPool.MAX_TUNNELS_PER_ACCOUNT,
                     log=self.log,
+                    db_url=vpn_db_url,
+                    db_api_key=vpn_db_key,
+                    tool="reg_muse",
                 )
             self.wg_pool = WireGuardPool(
                 wg_source=cfg.abs(cfg.wg_dir),

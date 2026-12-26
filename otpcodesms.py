@@ -22,10 +22,10 @@ import requests
 
 from mailbox import MailError
 
-DEFAULT_OTPCODESMS_BASE = "https://otpcodesms.site"
-DEFAULT_OTPCODESMS_VERSION = "v1"
+DEFAULT_OTPCODESMS_BASE = "https://otpcodesms.com"
+DEFAULT_OTPCODESMS_VERSION = "v4"
 DEFAULT_OTPCODESMS_DOMAIN = "gmail.com"
-DEFAULT_OTPCODESMS_SERVICE = ""
+DEFAULT_OTPCODESMS_SERVICE = "museai"
 
 # version -> (list_services_action, rent_action, get_code_action, cancel_action)
 VERSION_ACTIONS: dict[str, tuple[str, str, str, str]] = {
@@ -277,6 +277,9 @@ class OtpCodeSmsClient:
         raw_base = (base or DEFAULT_OTPCODESMS_BASE).strip().rstrip("/")
         if raw_base.lower().endswith("/api"):
             raw_base = raw_base[:-4]
+        # otpcodesms.site hien loi DNS (SERVFAIL) -> tu chuyen sang ten mien hoat dong otpcodesms.com
+        if "otpcodesms.site" in raw_base.lower():
+            raw_base = "https://otpcodesms.com"
         self.base = raw_base or DEFAULT_OTPCODESMS_BASE
         self.timeout = max(5.0, float(timeout))
         self._lock = threading.Lock()
@@ -314,7 +317,7 @@ class OtpCodeSmsClient:
         try:
             resp = self.session.get(url, params=q, timeout=self.timeout)
         except Exception as exc:
-            raise OtpCodeSmsError(f"Lỗi mạng khi gọi otpcodesms.site ({action}): {exc}") from exc
+            raise OtpCodeSmsError(f"Lỗi mạng khi gọi {self.base} ({action}): {exc}") from exc
 
         try:
             body = resp.json()

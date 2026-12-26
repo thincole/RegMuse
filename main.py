@@ -97,6 +97,8 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(200, self._drain_log)
         self._log("Sẵn sàng. Kiểm tra cấu hình rồi bấm BẮT ĐẦU.")
+        if (self.var_cs_key.get() or "").strip():
+            self.root.after(500, self._check_otpcodesms)
 
     # ------------------------------------------------------------ ui
     def _build_style(self) -> None:
@@ -264,8 +266,8 @@ class App:
         self.var_oa_auto_refill = tk.BooleanVar(value=False)
         self.var_cs_key = tk.StringVar()
         self.var_cs_show = tk.BooleanVar(value=False)
-        self.var_cs_ver = tk.StringVar(value="v1")
-        self.var_cs_service = tk.StringVar(value="")
+        self.var_cs_ver = tk.StringVar(value="v4")
+        self.var_cs_service = tk.StringVar(value="museai")
         self.var_cs_qty = tk.StringVar(value="5")
         self.var_cs_auto_refill = tk.BooleanVar(value=False)
         self._cs_services_by_ver: dict[str, list[dict]] = {}
@@ -422,7 +424,7 @@ class App:
             state="readonly",
         )
         self.cmb_cs_ver.pack(side="left", padx=(0, 4))
-        self.cmb_cs_ver.bind("<<ComboboxSelected>>", lambda _e: self._refresh_cs_services_combo())
+        self.cmb_cs_ver.bind("<<ComboboxSelected>>", lambda _e: self._on_cs_ver_change())
         ttk.Label(cs_rent_row, text="DV:").pack(side="left")
         self.cmb_cs_service = ttk.Combobox(
             cs_rent_row,
@@ -1689,6 +1691,15 @@ class App:
             return raw.split(" - ", 1)[0].strip()
         return raw
 
+    def _on_cs_ver_change(self) -> None:
+        ver = normalize_version(self.var_cs_ver.get())
+        if ver in self._cs_services_by_ver:
+            self._refresh_cs_services_combo()
+        elif (self.var_cs_key.get() or "").strip() and not self.running:
+            self._check_otpcodesms()
+        else:
+            self._refresh_cs_services_combo()
+
     def _refresh_cs_services_combo(self) -> None:
         ver = normalize_version(self.var_cs_ver.get())
         items = self._cs_services_by_ver.get(ver, [])
@@ -1698,12 +1709,13 @@ class App:
             st_txt = f"tồn {st_val:,}" if st_val >= 0 else "không rõ tồn"
             opts.append(f"{s['service']} - {s['name']} ({int(s.get('price') or 0):,}đ | {st_txt})")
         self.cmb_cs_service.configure(values=tuple(opts))
+        if not opts:
+            return
         cur_code = self._selected_otpcodesms_service()
-        if cur_code:
-            match = next((o for o in opts if o.startswith(f"{cur_code} - ")), "")
-            if match:
-                self.var_cs_service.set(match)
-        elif opts:
+        match = next((o for o in opts if cur_code and o.startswith(f"{cur_code} - ")), "")
+        if match:
+            self.var_cs_service.set(match)
+        else:
             # Uu tien dich vu muse/meta neu co
             fav = next(
                 (o for o in opts if any(k in o.lower() for k in ("muse", "meta"))),
@@ -2900,16 +2912,20 @@ class App:
             hub_url=cfg.hub_url,
             api_key=cfg.hub_api_key,
             client_id=cfg.wg_client_id,
+            db_url=getattr(cfg, "vpn_db_url", "https://db.aptm.io.vn"),
+            db_api_key=getattr(cfg, "vpn_db_api_key", "shopee_secret_2026"),
+            tool="reg_muse",
         )
         if not client.enabled:
-            self._settings_log("[VPN HUB] ! Chưa cấu hình Hub URL hoặc Hub API Key.", level="err")
+            self._settings_log("[VPN DB] ! Chưa cấu hình Master DB hoặc Hub URL/API Key.", level="err")
             return
         self.btn_vpn_hub.configure(state="disabled")
-        self._settings_log(f"[VPN HUB] Đang kiểm tra trạng thái mượn VPN trên {client.base} ...")
+        self._settings_log(f"[VPN DB] Đang kiểm tra trạng thái mượn VPN toàn hệ thống ({client.active_base}) ...")
 
         def _work() -> None:
             try:
                 data = client.status()
+                src_lbl = "Master DB" if data.get("source") == "master_db" else "Hub"
                 active = int(data.get("active_count") or 0)
                 cd_cnt = int(data.get("cooldown_count") or 0)
                 by_client = data.get("by_client") or {}
@@ -2917,23 +2933,23 @@ class App:
                 acct_txt = ""
                 if acct_cnt:
                     acct_txt = " [" + ", ".join(f"{k}: {v}/9" for k, v in sorted(acct_cnt.items())) + "]"
-                total_cap = max(9, 9 * max(len(acct_cnt), 2))
+                total_cap = int(data.get("max_global") or max(9, 9 * max(len(acct_cnt), 2)))
                 if by_client:
                     parts = [
-                        f"{cid} ({len(vpns)}): {', '.join(vpns)}"
+                        f"{cid} ({len(vpns)}/6): {', '.join(vpns)}"
                         for cid, vpns in sorted(by_client.items())
                     ]
                     self._settings_log(
-                        f"[VPN HUB] Đang giữ {active}/{total_cap} VPN{acct_txt} (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts),
+                        f"[VPN {src_lbl}] Đang giữ {active}/{total_cap} VPN{acct_txt} (chờ xả UDP: {cd_cnt}) — " + " | ".join(parts),
                         level="ok",
                     )
                 else:
                     self._settings_log(
-                        f"[VPN HUB] Hiện chưa có máy nào đang giữ VPN (0/{total_cap}, chờ xả UDP: {cd_cnt}).",
+                        f"[VPN {src_lbl}] Hiện chưa có máy nào đang giữ VPN (0/{total_cap}, chờ xả UDP: {cd_cnt}).",
                         level="ok",
                     )
             except Exception as exc:
-                self._settings_log(f"[VPN HUB] ! {exc}", level="err")
+                self._settings_log(f"[VPN DB] ! {exc}", level="err")
             finally:
                 self.root.after(0, lambda: self.btn_vpn_hub.configure(state="normal"))
 

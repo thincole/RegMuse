@@ -46,9 +46,9 @@ DEFAULTS = {
     "otpaptm_refill_max": 200,
     "otpcodesms_gmail_file": "gmail_otpcodesms.txt",
     "otpcodesms_api_key": "",
-    "otpcodesms_api_base": "https://otpcodesms.site",
-    "otpcodesms_version": "v1",
-    "otpcodesms_service": "",
+    "otpcodesms_api_base": "https://otpcodesms.com",
+    "otpcodesms_version": "v4",
+    "otpcodesms_service": "museai",
     "otpcodesms_domain": "gmail.com",
     "otpcodesms_auto_refill": False,
     "otpcodesms_refill_qty": 5,
@@ -85,6 +85,8 @@ DEFAULTS = {
     "wg_shuffle": False,
     "wg_hub_lease": True,
     "wg_client_id": "",
+    "vpn_db_url": "https://db.aptm.io.vn",
+    "vpn_db_api_key": "shopee_secret_2026",
     "wireproxy_exe": "bin/wireproxy.exe",
     "muse_url": "https://muse.ai/",
     "muse_http_signup": False,
@@ -189,6 +191,8 @@ class Config:
     wg_shuffle: bool = False
     wg_hub_lease: bool = True
     wg_client_id: str = ""
+    vpn_db_url: str = DEFAULTS["vpn_db_url"]
+    vpn_db_api_key: str = DEFAULTS["vpn_db_api_key"]
     wireproxy_exe: str = DEFAULTS["wireproxy_exe"]
     muse_url: str = DEFAULTS["muse_url"]
     muse_http_signup: bool = DEFAULTS["muse_http_signup"]

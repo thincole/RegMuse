@@ -1,7 +1,7 @@
-"""Client dieu phoi muon/tra file VPN (.conf) dong qua Hub (hub.aptm.io.vn).
+"""Client dieu phoi muon/tra file VPN (.conf) dong qua Master DB (db.aptm.io.vn) va du phong qua Hub.
 
-Giup 3+ may chay chung 1 tai khoan ProtonVPN KHONG bao gio chon trung file .conf (trung PrivateKey)
-va giu tong ket noi toan he thong <= 9/10.
+Giup 3+ may chay chung 2 tai khoan ProtonVPN (du moi may chay hub / hub2 / hub3 khac nhau)
+KHONG bao gio chon trung file .conf (trung PrivateKey), giu <= 6 VPN/may, <= 3/TK/may va <= 18/20 toan he thong.
 """
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ import requests
 
 Log = Callable[[str], None]
 
+DEFAULT_MASTER_DB_URL = "https://db.aptm.io.vn"
+DEFAULT_MASTER_DB_KEY = "shopee_secret_2026"
+
 
 def default_client_id() -> str:
     try:
@@ -27,12 +30,12 @@ def default_client_id() -> str:
 
 
 class HubVpnLeaseClient:
-    """HTTP client goi /api/hub/vpn/{lease,heartbeat,release,status}."""
+    """HTTP client goi Master DB (/api/vpn/*) lam nguon chinh cho ca 3 may, tu dong du phong Hub (/api/hub/vpn/*)."""
 
     def __init__(
         self,
-        hub_url: str,
-        api_key: str,
+        hub_url: str = "",
+        api_key: str = "",
         client_id: str = "",
         max_per_client: int = 6,
         max_global: int = 18,
@@ -41,12 +44,23 @@ class HubVpnLeaseClient:
         ttl_sec: int = 120,
         timeout: float = 8.0,
         log: Log | None = None,
+        db_url: str = DEFAULT_MASTER_DB_URL,
+        db_api_key: str = DEFAULT_MASTER_DB_KEY,
+        tool: str = "reg_muse",
     ) -> None:
         base = (hub_url or "").strip().rstrip("/")
         if base and not base.startswith(("http://", "https://")):
             base = "https://" + base
         self.base = base
         self.api_key = (api_key or "").strip()
+
+        db_base = (db_url or "").strip().rstrip("/")
+        if db_base and not db_base.startswith(("http://", "https://")):
+            db_base = "https://" + db_base
+        self.db_base = db_base
+        self.db_api_key = (db_api_key or "").strip() or DEFAULT_MASTER_DB_KEY
+        self.tool = (tool or "reg_muse").strip().lower()[:32]
+
         self.client_id = (client_id or "").strip() or default_client_id()
         self.max_per_client = max(1, min(int(max_per_client or 6), 20))
         self.max_global = max(1, min(int(max_global or 18), 30))
@@ -57,25 +71,70 @@ class HubVpnLeaseClient:
         self.log: Log = log or (lambda *_: None)
         self._lock = threading.Lock()
         self._warned_missing_api = False
+        self._warned_db_404 = False
+        self._db_missing_until = 0.0
         self._warned_net_ts = 0.0
         self._warned_busy_ts = 0.0
 
     @property
     def enabled(self) -> bool:
-        return bool(self.base and self.api_key)
+        return bool((self.db_base and self.db_api_key) or (self.base and self.api_key))
+
+    @property
+    def active_base(self) -> str:
+        if self.db_base and self.db_api_key and time.time() >= self._db_missing_until:
+            return self.db_base
+        return self.base or self.db_base
+
+    def _backends(self) -> list[tuple[str, str, str, dict[str, str]]]:
+        """Tra ve danh sach (kind, base_url, api_prefix, headers) theo thu tu uu tien: Master DB -> Hub."""
+        out: list[tuple[str, str, str, dict[str, str]]] = []
+        if self.db_base and self.db_api_key and time.time() >= self._db_missing_until:
+            out.append((
+                "db",
+                self.db_base,
+                "/api/vpn",
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-API-Key": self.db_api_key,
+                    "X-Client-Id": self.client_id,
+                    "Authorization": f"Bearer {self.db_api_key}",
+                    "User-Agent": "RegMuse-VpnLease/2.0",
+                },
+            ))
+        if self.base and self.api_key:
+            out.append((
+                "hub",
+                self.base,
+                "/api/hub/vpn",
+                self._headers(),
+            ))
+        return out
 
     def _headers(self) -> dict[str, str]:
         h = {
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-Client-Id": self.client_id,
-            "User-Agent": "RegMuse-VpnLease/1.0",
+            "User-Agent": "RegMuse-VpnLease/2.0",
         }
         if self.api_key:
             h["X-Hub-Key"] = self.api_key
             h["X-Admin-Key"] = self.api_key
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
+
+    def _warn_once_db_404(self) -> None:
+        with self._lock:
+            self._db_missing_until = time.time() + 180.0
+            if self._warned_db_404:
+                return
+            self._warned_db_404 = True
+        self.log(
+            f"[VPN DB] Master DB ({self.db_base}) chưa cập nhật API /api/vpn/* (HTTP 404) -> "
+            "tạm dự phòng Hub/cục bộ. Hãy chạy patch_master_v2.bat trên Master Phone để đồng bộ cả 3 máy!"
+        )
 
     def _warn_once_404(self) -> None:
         with self._lock:
@@ -84,7 +143,7 @@ class HubVpnLeaseClient:
             self._warned_missing_api = True
         self.log(
             f"[VPN HUB] Hub ({self.base}) chưa bật API /api/hub/vpn/* (HTTP 404) -> "
-            f"tạm chạy chọn VPN cục bộ. Hãy cập nhật & khởi động lại server.js trên máy Master!"
+            "tạm chạy chọn VPN cục bộ (vẫn giữ trần 6 VPN/máy)."
         )
 
     def _warn_net(self, msg: str) -> None:
@@ -125,6 +184,7 @@ class HubVpnLeaseClient:
         )
         payload = {
             "client_id": self.client_id,
+            "tool": self.tool,
             "candidates": [str(c).strip().lower() for c in candidates if str(c).strip()],
             "ttl_sec": self.ttl_sec,
             "max_per_client": eff_max_client,
@@ -133,50 +193,56 @@ class HubVpnLeaseClient:
             "max_per_client_account": eff_max_client_acct,
             "shuffle": bool(shuffle),
         }
-        try:
-            resp = requests.post(
-                f"{self.base}/api/hub/vpn/lease",
-                json=payload,
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
-        except Exception as exc:
-            self._warn_net(f"{type(exc).__name__}: {str(exc)[:80]}")
-            return "", "unavailable", 0
+        for kind, b_url, prefix, hdrs in self._backends():
+            tag = "VPN DB" if kind == "db" else "VPN HUB"
+            try:
+                resp = requests.post(
+                    f"{b_url}{prefix}/lease",
+                    json=payload,
+                    headers=hdrs,
+                    timeout=self.timeout,
+                )
+            except Exception as exc:
+                self._warn_net(f"{tag} {type(exc).__name__}: {str(exc)[:80]}")
+                continue
 
-        if resp.status_code == 404:
-            self._warn_once_404()
-            return "", "unavailable", 0
-        if resp.status_code in (401, 403):
-            self._warn_net(f"HTTP {resp.status_code} sai Hub Key")
-            return "", "unavailable", 0
-        if not resp.ok:
-            self._warn_net(f"HTTP {resp.status_code}")
-            return "", "unavailable", 0
+            if resp.status_code == 404:
+                if kind == "db":
+                    self._warn_once_db_404()
+                else:
+                    self._warn_once_404()
+                continue
+            if resp.status_code in (401, 403):
+                self._warn_net(f"{tag} HTTP {resp.status_code} sai API Key")
+                continue
+            if not resp.ok:
+                self._warn_net(f"{tag} HTTP {resp.status_code}")
+                continue
 
-        try:
-            data = resp.json() if resp.text else {}
-        except Exception:
-            return "", "unavailable", 0
+            try:
+                data = resp.json() if resp.text else {}
+            except Exception:
+                continue
 
-        if isinstance(data, dict) and data.get("ok") and data.get("vpn_name"):
-            name = str(data["vpn_name"]).strip().lower()
-            c_act = data.get("client_active", "?")
-            g_act = data.get("global_active", "?")
-            g_max = data.get("max_global", self.max_global)
-            ag = str(data.get("account_group") or "").strip()
-            a_act = data.get("account_active", "?")
-            a_max = data.get("max_per_account", self.max_per_account)
-            ag_txt = f" [{ag}: {a_act}/{a_max}]" if ag else ""
-            self.log(f"[VPN HUB] Máy {self.client_id} mượn {name}{ag_txt} (máy: {c_act}/{eff_max_client} | tổng: {g_act}/{g_max})")
-            return name, "leased", 0
+            if isinstance(data, dict) and data.get("ok") and data.get("vpn_name"):
+                name = str(data["vpn_name"]).strip().lower()
+                c_act = data.get("client_active", "?")
+                g_act = data.get("global_active", "?")
+                g_max = data.get("max_global", self.max_global)
+                ag = str(data.get("account_group") or "").strip()
+                a_act = data.get("account_active", "?")
+                a_max = data.get("max_per_account", self.max_per_account)
+                ag_txt = f" [{ag}: {a_act}/{a_max}]" if ag else ""
+                self.log(f"[{tag}] Máy {self.client_id} mượn {name}{ag_txt} (máy: {c_act}/{eff_max_client} | tổng: {g_act}/{g_max})")
+                return name, "leased", 0
 
-        reason = str((data or {}).get("reason") or "busy")
-        wait_sec = max(2, int((data or {}).get("wait_sec") or 8))
-        g_act = (data or {}).get("global_active", "?")
-        g_max = (data or {}).get("max_global", self.max_global)
-        self._warn_busy(f"Đang chờ slot VPN ({reason}, toàn hệ thống {g_act}/{g_max})")
-        return "", "busy", wait_sec
+            reason = str((data or {}).get("reason") or "busy")
+            wait_sec = max(2, int((data or {}).get("wait_sec") or 8))
+            g_act = (data or {}).get("global_active", "?")
+            g_max = (data or {}).get("max_global", self.max_global)
+            self._warn_busy(f"[{tag}] Đang chờ slot VPN ({reason}, toàn hệ thống {g_act}/{g_max})")
+            return "", "busy", wait_sec
+        return "", "unavailable", 0
 
     def heartbeat(self, vpn_names: list[str], max_per_client: int | None = None) -> tuple[list[str], list[str]]:
         """Gia han cac file .conf may nay dang giu. Tra ve (renewed, lost_names)."""
@@ -185,35 +251,41 @@ class HubVpnLeaseClient:
         eff_max_client = self.max_per_client if max_per_client is None else max(1, min(int(max_per_client), 20))
         payload = {
             "client_id": self.client_id,
+            "tool": self.tool,
             "vpn_names": [str(n).strip().lower() for n in vpn_names if str(n).strip()],
             "ttl_sec": self.ttl_sec,
             "max_per_client": eff_max_client,
             "max_global": self.max_global,
             "max_per_account": self.max_per_account,
         }
-        try:
-            resp = requests.post(
-                f"{self.base}/api/hub/vpn/heartbeat",
-                json=payload,
-                headers=self._headers(),
-                timeout=self.timeout,
-            )
-            if resp.status_code == 404:
-                self._warn_once_404()
-                return [], []
-            if not resp.ok:
-                return [], []
-            data = resp.json() if resp.text else {}
-            if not isinstance(data, dict):
-                return [], []
-            renewed = [str(x).strip().lower() for x in (data.get("renewed") or [])]
-            lost = [
-                str(x.get("vpn_name") if isinstance(x, dict) else x).strip().lower()
-                for x in (data.get("lost") or [])
-            ]
-            return renewed, [x for x in lost if x]
-        except Exception:
-            return [], []
+        for kind, b_url, prefix, hdrs in self._backends():
+            try:
+                resp = requests.post(
+                    f"{b_url}{prefix}/heartbeat",
+                    json=payload,
+                    headers=hdrs,
+                    timeout=self.timeout,
+                )
+                if resp.status_code == 404:
+                    if kind == "db":
+                        self._warn_once_db_404()
+                    else:
+                        self._warn_once_404()
+                    continue
+                if not resp.ok:
+                    continue
+                data = resp.json() if resp.text else {}
+                if not isinstance(data, dict):
+                    continue
+                renewed = [str(x).strip().lower() for x in (data.get("renewed") or [])]
+                lost = [
+                    str(x.get("vpn_name") if isinstance(x, dict) else x).strip().lower()
+                    for x in (data.get("lost") or [])
+                ]
+                return renewed, [x for x in lost if x]
+            except Exception:
+                continue
+        return [], []
 
     def release(
         self,
@@ -222,40 +294,79 @@ class HubVpnLeaseClient:
         cooldown_sec: int = 190,
         reason: str = "released",
     ) -> None:
-        """Tra file .conf ve Hub (kem cooldown 190s cho UDP ProtonVPN xa slot)."""
+        """Tra file .conf ve Master DB / Hub (kem cooldown 190s cho UDP ProtonVPN xa slot)."""
         if not self.enabled:
             return
         if not release_all and not vpn_names:
             return
         payload = {
             "client_id": self.client_id,
+            "tool": self.tool,
             "vpn_names": [str(n).strip().lower() for n in (vpn_names or []) if str(n).strip()],
             "release_all": bool(release_all),
             "cooldown_sec": max(0, int(cooldown_sec)),
             "reason": str(reason or "released")[:80],
         }
-        try:
-            requests.post(
-                f"{self.base}/api/hub/vpn/release",
-                json=payload,
-                headers=self._headers(),
-                timeout=min(5.0, self.timeout),
-            )
-        except Exception:
-            pass
+        for kind, b_url, prefix, hdrs in self._backends():
+            try:
+                resp = requests.post(
+                    f"{b_url}{prefix}/release",
+                    json=payload,
+                    headers=hdrs,
+                    timeout=min(5.0, self.timeout),
+                )
+                if resp.ok:
+                    return
+                if resp.status_code == 404 and kind == "db":
+                    self._warn_once_db_404()
+            except Exception:
+                continue
 
-    def status(self) -> dict:
-        """Doc danh sach cac VPN dang duoc cac may giu tren Hub."""
-        if not self.enabled:
-            raise RuntimeError("Chưa cấu hình Hub URL hoặc Hub API Key.")
-        resp = requests.get(
-            f"{self.base}/api/hub/vpn/status",
-            headers=self._headers(),
+    def reset(self, client_id: str = "", tool: str = "") -> dict:
+        """Xoa sach danh sach giu VPN tren Master DB (hoac theo client_id/tool)."""
+        if not (self.db_base and self.db_api_key):
+            raise RuntimeError("Chưa cấu hình Master DB URL hoặc API Key.")
+        resp = requests.post(
+            f"{self.db_base}/api/vpn/reset",
+            json={"client_id": client_id, "tool": tool},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "X-API-Key": self.db_api_key,
+                "Authorization": f"Bearer {self.db_api_key}",
+            },
             timeout=self.timeout,
         )
-        if resp.status_code == 404:
-            raise RuntimeError("Hub chưa cập nhật server.js bản có /api/hub/vpn/status (HTTP 404).")
         if not resp.ok:
-            raise RuntimeError(f"Hub trả lỗi HTTP {resp.status_code}: {resp.text[:140]}")
-        data = resp.json() if resp.text else {}
-        return data if isinstance(data, dict) else {}
+            raise RuntimeError(f"Master DB trả lỗi HTTP {resp.status_code}: {resp.text[:140]}")
+        return resp.json() if resp.text else {"ok": True}
+
+    def status(self) -> dict:
+        """Doc danh sach cac VPN dang duoc ca 3 may giu (uu tien Master DB db.aptm.io.vn, du phong Hub)."""
+        if not self.enabled:
+            raise RuntimeError("Chưa cấu hình Master DB hoặc Hub URL/API Key.")
+        last_err = ""
+        for kind, b_url, prefix, hdrs in self._backends():
+            try:
+                resp = requests.get(
+                    f"{b_url}{prefix}/status",
+                    headers=hdrs,
+                    timeout=self.timeout,
+                )
+                if resp.status_code == 404:
+                    last_err = f"{b_url}{prefix}/status -> HTTP 404 (chưa cập nhật)"
+                    if kind == "db":
+                        self._warn_once_db_404()
+                    continue
+                if not resp.ok:
+                    last_err = f"{b_url} trả lỗi HTTP {resp.status_code}: {resp.text[:120]}"
+                    continue
+                data = resp.json() if resp.text else {}
+                if isinstance(data, dict):
+                    data.setdefault("source", "master_db" if kind == "db" else "hub")
+                    data.setdefault("endpoint", b_url)
+                    return data
+            except Exception as exc:
+                last_err = f"{b_url}: {exc}"
+                continue
+        raise RuntimeError(last_err or "Không đọc được trạng thái VPN từ Master DB / Hub.")
