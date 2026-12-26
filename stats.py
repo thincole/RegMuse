@@ -8,10 +8,33 @@ from dataclasses import dataclass, field
 
 from config import Config
 from gmail94 import parse_gmail94_line
-from otpaptm import parse_otpaptm_line
 from otpcodesms import parse_otpcodesms_line
-from otpgmail import parse_otpgmail_line
 from shopmailmmo import parse_shopmailmmo_line
+
+
+@dataclass
+class _LegacyRental:
+    email: str
+    expires_at: int = 0
+    created_at: int = 0
+
+
+def _parse_legacy_otpgmail_line(raw: str) -> _LegacyRental | None:
+    parts = [p.strip() for p in (raw or "").split("|")]
+    if len(parts) < 2 or "@" not in parts[0]:
+        return None
+    exp = 0
+    if len(parts) >= 6 and parts[5].isdigit():
+        exp = int(parts[5])
+    return _LegacyRental(email=parts[0].lower(), expires_at=exp)
+
+
+def _parse_legacy_otpaptm_line(raw: str) -> _LegacyRental | None:
+    parts = [p.strip() for p in (raw or "").split("|")]
+    if len(parts) < 3 or "@" not in parts[0] or parts[1].lower() != "otpaptm":
+        return None
+    ts = int(parts[3]) if (len(parts) >= 4 and parts[3].isdigit()) else 0
+    return _LegacyRental(email=parts[0].lower(), created_at=ts)
 
 _DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 
@@ -208,8 +231,8 @@ def compute_daily_stats(
     providers_spec = [
         ("shopmailmmo", cfg.shopmailmmo_gmail_file, "shopmailmmo_expired.txt", parse_shopmailmmo_line, lambda a: int(getattr(a, "created_at", 0) or 0)),
         ("gmail94", cfg.gmail94_gmail_file, "gmail94_expired.txt", parse_gmail94_line, lambda a: int(getattr(a, "created_at", 0) or 0)),
-        ("otpgmail", cfg.otpgmail_gmail_file, "otpgmail_expired.txt", parse_otpgmail_line, lambda a: max(0, int(getattr(a, "expires_at", 0) or 0) - 86400) if int(getattr(a, "expires_at", 0) or 0) > 86400 else 0),
-        ("otpaptm", cfg.otpaptm_gmail_file, "otpaptm_expired.txt", parse_otpaptm_line, lambda a: int(getattr(a, "created_at", 0) or 0)),
+        ("otpgmail", "gmail_otpgmail.txt", "otpgmail_expired.txt", _parse_legacy_otpgmail_line, lambda a: max(0, int(getattr(a, "expires_at", 0) or 0) - 86400) if int(getattr(a, "expires_at", 0) or 0) > 86400 else 0),
+        ("otpaptm", "gmail_otpaptm.txt", "otpaptm_expired.txt", _parse_legacy_otpaptm_line, lambda a: int(getattr(a, "created_at", 0) or 0)),
         ("otpcodesms", cfg.otpcodesms_gmail_file, "otpcodesms_expired.txt", parse_otpcodesms_line, lambda a: int(getattr(a, "created_at", 0) or 0)),
     ]
 

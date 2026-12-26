@@ -1,4 +1,4 @@
-"""Doc hop thu OTP: ho tro aptm.io.vn (truc tiep/forward), ShopMailMMO, Gmail94 va OtpGmail."""
+"""Doc hop thu OTP: ho tro aptm.io.vn (truc tiep/forward), OtpCodeSMS, ShopMailMMO va Gmail94."""
 from __future__ import annotations
 
 import datetime
@@ -149,31 +149,25 @@ class Mailbox:
 class RoutedMailbox:
     """Dieu phoi doc OTP theo tung email:
     - @aptm.io.vn (admin hoac alias Meta) luon doc qua aptm.io.vn.
-    - OtpCodeSMS ('otpcodesms') -> doc qua otpcodesms.site API (Gmail V1-V5).
-    - OtpAPTM ('otpaptm') -> doc qua otp.aptm.io.vn API v1.
+    - OtpCodeSMS ('otpcodesms') -> doc qua otpcodesms.com API (Gmail V1-V5).
     - ShopMailMMO ('shopmailmmo') -> doc qua ShopMailMMO API v2.
     - Gmail94 ('gmail94') -> doc qua Gmail94 API.
-    - OtpGmail ('otpgmail') -> doc qua OtpGmail API / proxyUrl.
     - Mail that ('direct') -> doc qua admin@aptm.io.vn.
     """
 
     def __init__(
         self,
         direct: Mailbox,
-        otpgmail: object | None = None,
         gmail94: object | None = None,
         shopmailmmo: object | None = None,
-        otpaptm: object | None = None,
         otpcodesms: object | None = None,
         mode: str = "auto",
         mail_domain: str = "aptm.io.vn",
         email_sources: dict[str, str] | None = None,
     ):
         self.direct = direct
-        self.otpgmail = otpgmail
         self.gmail94 = gmail94
         self.shopmailmmo = shopmailmmo
-        self.otpaptm = otpaptm
         self.otpcodesms = otpcodesms
         self.mode = (mode or "auto").strip().lower()
         self.mail_domain = (mail_domain or "aptm.io.vn").strip().lower().lstrip("@")
@@ -187,96 +181,36 @@ class RoutedMailbox:
         domain = addr.rsplit("@", 1)[-1] if "@" in addr else ""
         if not domain or domain == self.mail_domain:
             return "direct"
-        if self.mode == "direct":
-            return "direct"
-        if self.mode == "otpcodesms":
-            return "otpcodesms"
-        if self.mode == "otpaptm":
-            return "otpaptm"
-        if self.mode == "shopmailmmo":
-            return "shopmailmmo"
-        if self.mode == "gmail94":
-            return "gmail94"
-        if self.mode == "otpgmail":
-            return "otpgmail"
-        # mode == 'auto'
+        if self.mode in ("direct", "otpcodesms", "shopmailmmo", "gmail94"):
+            return self.mode
         src = self.email_sources.get(addr, "direct")
-        if src == "otpcodesms" or (
-            self.otpcodesms is not None
-            and hasattr(self.otpcodesms, "has_account")
-            and self.otpcodesms.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.otpcodesms is not None:
-                return "otpcodesms"
-        if src == "otpaptm" or (
-            self.otpaptm is not None
-            and hasattr(self.otpaptm, "has_account")
-            and self.otpaptm.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.otpaptm is not None:
-                return "otpaptm"
-        if src == "shopmailmmo" or (
-            self.shopmailmmo is not None
-            and hasattr(self.shopmailmmo, "has_account")
-            and self.shopmailmmo.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.shopmailmmo is not None:
-                return "shopmailmmo"
-        if src == "gmail94" or (
-            self.gmail94 is not None
-            and hasattr(self.gmail94, "has_account")
-            and self.gmail94.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.gmail94 is not None:
-                return "gmail94"
-        if src == "otpgmail" or (
-            self.otpgmail is not None
-            and hasattr(self.otpgmail, "has_account")
-            and self.otpgmail.has_account(addr)  # type: ignore[attr-defined]
-        ):
-            if self.otpgmail is not None:
-                return "otpgmail"
+        for name in ("otpcodesms", "shopmailmmo", "gmail94"):
+            mb = getattr(self, name)
+            if mb is not None and (
+                src == name or (hasattr(mb, "has_account") and mb.has_account(addr))
+            ):
+                return name
         return "direct"
 
     def _pick(self, address: str):
         resolved = self.resolve_mode(address)
-        if resolved == "otpcodesms" and self.otpcodesms is not None:
-            return self.otpcodesms
-        if resolved == "otpaptm" and self.otpaptm is not None:
-            return self.otpaptm
-        if resolved == "shopmailmmo" and self.shopmailmmo is not None:
-            return self.shopmailmmo
-        if resolved == "gmail94" and self.gmail94 is not None:
-            return self.gmail94
-        if resolved == "otpgmail" and self.otpgmail is not None:
-            return self.otpgmail
+        if resolved in ("otpcodesms", "shopmailmmo", "gmail94"):
+            mb = getattr(self, resolved)
+            if mb is not None:
+                return mb
         return self.direct
 
     def reset_session(self) -> None:
         self.direct.reset_session()
-        if self.otpcodesms is not None and hasattr(self.otpcodesms, "reset_session"):
-            self.otpcodesms.reset_session()  # type: ignore[attr-defined]
-        if self.otpaptm is not None and hasattr(self.otpaptm, "reset_session"):
-            self.otpaptm.reset_session()  # type: ignore[attr-defined]
-        if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "reset_session"):
-            self.shopmailmmo.reset_session()  # type: ignore[attr-defined]
-        if self.gmail94 is not None and hasattr(self.gmail94, "reset_session"):
-            self.gmail94.reset_session()  # type: ignore[attr-defined]
-        if self.otpgmail is not None and hasattr(self.otpgmail, "reset_session"):
-            self.otpgmail.reset_session()  # type: ignore[attr-defined]
+        for mb in (self.otpcodesms, self.shopmailmmo, self.gmail94):
+            if mb is not None and hasattr(mb, "reset_session"):
+                mb.reset_session()  # type: ignore[attr-defined]
 
     def set_abort_event(self, ev: threading.Event | None) -> None:
         self.direct.set_abort_event(ev)
-        if self.otpcodesms is not None and hasattr(self.otpcodesms, "set_abort_event"):
-            self.otpcodesms.set_abort_event(ev)  # type: ignore[attr-defined]
-        if self.otpaptm is not None and hasattr(self.otpaptm, "set_abort_event"):
-            self.otpaptm.set_abort_event(ev)  # type: ignore[attr-defined]
-        if self.shopmailmmo is not None and hasattr(self.shopmailmmo, "set_abort_event"):
-            self.shopmailmmo.set_abort_event(ev)  # type: ignore[attr-defined]
-        if self.gmail94 is not None and hasattr(self.gmail94, "set_abort_event"):
-            self.gmail94.set_abort_event(ev)  # type: ignore[attr-defined]
-        if self.otpgmail is not None and hasattr(self.otpgmail, "set_abort_event"):
-            self.otpgmail.set_abort_event(ev)  # type: ignore[attr-defined]
+        for mb in (self.otpcodesms, self.shopmailmmo, self.gmail94):
+            if mb is not None and hasattr(mb, "set_abort_event"):
+                mb.set_abort_event(ev)  # type: ignore[attr-defined]
 
     def close(self) -> None:
         pass

@@ -14,16 +14,8 @@ _GMAIL_STATE_LOCK = threading.Lock()
 
 DEFAULTS = {
     "gmail_file": "gmail.txt",
-    "otpgmail_gmail_file": "gmail_otpgmail.txt",
-    "otpgmail_api_key": "",
-    "otpgmail_api_base": "https://otpgmail.net",
-    "otpgmail_batch_id": "",
-    "otpgmail_service": "mta",
-    "otpgmail_domain": "gmail.com",
-    "otpgmail_warehouse": 99,
-    "otpgmail_auto_refill": False,
-    "otpgmail_refill_qty": 1,
-    "otpgmail_refill_max": 20,
+    "auto_refill_qty": 5,
+    "auto_refill_max": 200,
     "gmail94_gmail_file": "gmail_gmail94.txt",
     "gmail94_api_key": "",
     "gmail94_api_base": "https://gmail94.com/api",
@@ -38,12 +30,6 @@ DEFAULTS = {
     "shopmailmmo_auto_refill": False,
     "shopmailmmo_refill_qty": 5,
     "shopmailmmo_refill_max": 200,
-    "otpaptm_gmail_file": "gmail_otpaptm.txt",
-    "otpaptm_api_key": "",
-    "otpaptm_api_base": "https://otp.aptm.io.vn",
-    "otpaptm_auto_refill": False,
-    "otpaptm_refill_qty": 5,
-    "otpaptm_refill_max": 200,
     "otpcodesms_gmail_file": "gmail_otpcodesms.txt",
     "otpcodesms_api_key": "",
     "otpcodesms_api_base": "https://otpcodesms.com",
@@ -70,17 +56,7 @@ DEFAULTS = {
     "hub_url": "https://hub.aptm.io.vn",
     "hub_api_key": "ThinAPTM",
     "proxy": "",
-    "webshare_api_key": "",
-    "webshare_countries": "ca,jp,tw,hk,au,nz,kr,mx,br,us",
-    "vpn_enabled": False,
-    "vpn_dir": "ovpn",
-    "vpn_selected_files": [],
-    "vpn_user": "",
-    "vpn_pass": "",
-    "openvpn_exe": "",
-    "vpn_rotate_every": 1,
     "vpn_timeout_seconds": 35,
-    "vpn_shuffle": False,
     "wg_enabled": False,
     "wg_dir": "wg",
     "wg_selected_files": [],
@@ -122,16 +98,8 @@ DEFAULTS = {
 @dataclass
 class Config:
     gmail_file: str = DEFAULTS["gmail_file"]
-    otpgmail_gmail_file: str = DEFAULTS["otpgmail_gmail_file"]
-    otpgmail_api_key: str = ""
-    otpgmail_api_base: str = DEFAULTS["otpgmail_api_base"]
-    otpgmail_batch_id: str = ""
-    otpgmail_service: str = DEFAULTS["otpgmail_service"]
-    otpgmail_domain: str = DEFAULTS["otpgmail_domain"]
-    otpgmail_warehouse: int = 99
-    otpgmail_auto_refill: bool = False
-    otpgmail_refill_qty: int = 1
-    otpgmail_refill_max: int = 20
+    auto_refill_qty: int = 5
+    auto_refill_max: int = 200
     gmail94_gmail_file: str = DEFAULTS["gmail94_gmail_file"]
     gmail94_api_key: str = ""
     gmail94_api_base: str = DEFAULTS["gmail94_api_base"]
@@ -146,12 +114,6 @@ class Config:
     shopmailmmo_auto_refill: bool = False
     shopmailmmo_refill_qty: int = 5
     shopmailmmo_refill_max: int = 200
-    otpaptm_gmail_file: str = DEFAULTS["otpaptm_gmail_file"]
-    otpaptm_api_key: str = ""
-    otpaptm_api_base: str = DEFAULTS["otpaptm_api_base"]
-    otpaptm_auto_refill: bool = False
-    otpaptm_refill_qty: int = 5
-    otpaptm_refill_max: int = 200
     otpcodesms_gmail_file: str = DEFAULTS["otpcodesms_gmail_file"]
     otpcodesms_api_key: str = ""
     otpcodesms_api_base: str = DEFAULTS["otpcodesms_api_base"]
@@ -178,17 +140,7 @@ class Config:
     hub_url: str = DEFAULTS["hub_url"]
     hub_api_key: str = DEFAULTS["hub_api_key"]
     proxy: str = ""
-    webshare_api_key: str = ""
-    webshare_countries: str = DEFAULTS["webshare_countries"]
-    vpn_enabled: bool = False
-    vpn_dir: str = DEFAULTS["vpn_dir"]
-    vpn_selected_files: list[str] = field(default_factory=list)
-    vpn_user: str = ""
-    vpn_pass: str = ""
-    openvpn_exe: str = ""
-    vpn_rotate_every: int = 1
     vpn_timeout_seconds: int = 35
-    vpn_shuffle: bool = False
     wg_enabled: bool = False
     wg_dir: str = DEFAULTS["wg_dir"]
     wg_selected_files: list[str] = field(default_factory=list)
@@ -239,18 +191,26 @@ class Config:
 
 def load_config(path: str = CONFIG_PATH) -> Config:
     data = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    raw_dict: dict = {}
     if os.path.isfile(path):
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
             if isinstance(raw, dict):
+                raw_dict = raw
                 data.update({k: v for k, v in raw.items() if k in data})
         except Exception:
             pass
+    if "auto_refill_qty" not in raw_dict:
+        legacy_q = raw_dict.get("otpgmail_refill_qty", raw_dict.get("otpcodesms_refill_qty", 5))
+        data["auto_refill_qty"] = max(1, int(legacy_q or 5))
+    if "auto_refill_max" not in raw_dict:
+        legacy_m = raw_dict.get("otpgmail_refill_max", raw_dict.get("otpcodesms_refill_max", 200))
+        data["auto_refill_max"] = max(0, int(legacy_m if legacy_m is not None else 200))
     cfg = Config()
     for key, value in data.items():
         if hasattr(cfg, key):
-            if key in ("selected_gmails", "vpn_selected_files", "wg_selected_files"):
+            if key in ("selected_gmails", "wg_selected_files"):
                 if isinstance(value, list):
                     setattr(cfg, key, [str(x).strip().lower() for x in value if str(x).strip()])
                 else:
@@ -298,90 +258,6 @@ def _read_email_file(path: str) -> list[str]:
 def read_gmails(cfg: Config) -> list[str]:
     """Doc danh sach email tu gmail_file (bo header/trung lap/khoang trang)."""
     return _read_email_file(cfg.abs(cfg.gmail_file))
-
-
-def read_otpaptm_accounts(cfg: Config) -> dict[str, "OtpAptmOrder"]:
-    """Doc tat ca tai khoan @icloud.com thue tu otp.aptm.io.vn trong gmail_otpaptm.txt va gmail.txt."""
-    from otpaptm import parse_otpaptm_line
-
-    out: dict[str, "OtpAptmOrder"] = {}
-    for rel in (cfg.otpaptm_gmail_file, cfg.gmail_file):
-        path = cfg.abs(rel)
-        if not path or not os.path.isfile(path):
-            continue
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                if rel == cfg.gmail_file and "|otpaptm|" not in line.lower():
-                    continue
-                acc = parse_otpaptm_line(line)
-                if acc is not None:
-                    out[acc.email] = acc
-    return out
-
-
-def append_otpaptm_accounts(path: str, orders: list) -> int:
-    """Luu danh sach don otp.aptm.io.vn vao gmail_otpaptm.txt (tranh trung lap)."""
-    from otpaptm import parse_otpaptm_line
-
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    existing: dict[str, str] = {}
-    order: list[str] = []
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_otpaptm_line(line)
-                if acc is not None and acc.email not in existing:
-                    existing[acc.email] = acc.to_line()
-                    order.append(acc.email)
-    added = 0
-    now_ts = int(time.time())
-    for acc in orders:
-        addr = acc.email.strip().lower()
-        if not addr:
-            continue
-        if int(getattr(acc, "created_at", 0) or 0) <= 0:
-            acc.created_at = now_ts
-        if addr not in existing:
-            order.append(addr)
-            added += 1
-        existing[addr] = acc.to_line()
-    with open(path, "w", encoding="utf-8") as fh:
-        for addr in order:
-            fh.write(existing[addr] + "\n")
-    return added
-
-
-def archive_dead_otpaptm(cfg: Config, email: str, reason: str = "") -> bool:
-    """Chuyen 1 don OtpAPTM het han/huy ra khoi gmail_otpaptm.txt sang otpaptm_expired.txt."""
-    from otpaptm import parse_otpaptm_line
-
-    target = (email or "").strip().lower()
-    src_path = cfg.abs(cfg.otpaptm_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
-        return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_otpaptm_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("otpaptm_expired.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
 
 
 def read_otpcodesms_accounts(cfg: Config) -> dict[str, "OtpCodeSmsOrder"]:
@@ -550,92 +426,6 @@ def archive_dead_shopmailmmo(cfg: Config, email: str, reason: str = "") -> bool:
     return True
 
 
-def read_otpgmail_accounts(cfg: Config) -> dict[str, "OtpGmailBatchMail"]:
-    """Doc tat ca tai khoan lo OtpGmail.net tu gmail_otpgmail.txt va gmail.txt."""
-    from otpgmail import parse_otpgmail_line
-
-    out: dict[str, "OtpGmailBatchMail"] = {}
-    for rel in (cfg.otpgmail_gmail_file, cfg.gmail_file):
-        path = cfg.abs(rel)
-        if not path or not os.path.isfile(path):
-            continue
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_otpgmail_line(line)
-                if acc is not None:
-                    prev = out.get(acc.email)
-                    if prev is None or (acc.can_poll_order() and not prev.can_poll_order()) or (
-                        acc.can_poll_api() and not prev.can_poll_api() and not prev.can_poll_order()
-                    ) or (acc.can_poll_proxy() and not prev.can_poll_proxy() and not prev.can_poll_order()):
-                        out[acc.email] = acc
-    return out
-
-
-def append_otpgmail_accounts(path: str, accounts: list, replace_batch: bool = False) -> int:
-    """Luu danh sach email lo OtpGmail.net vao gmail_otpgmail.txt (tranh trung lap)."""
-    from otpgmail import parse_otpgmail_line
-
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    existing: dict[str, str] = {}
-    order: list[str] = []
-    if (not replace_batch) and os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_otpgmail_line(line)
-                if acc is not None and acc.email not in existing:
-                    existing[acc.email] = acc.to_line()
-                    order.append(acc.email)
-    added = 0
-    now_ts = int(time.time())
-    for acc in accounts:
-        addr = acc.email.strip().lower()
-        if not addr:
-            continue
-        if int(getattr(acc, "expires_at", 0) or 0) <= 0:
-            acc.expires_at = now_ts + 86400
-        if addr not in existing:
-            order.append(addr)
-            added += 1
-        existing[addr] = acc.to_line()
-    with open(path, "w", encoding="utf-8") as fh:
-        for addr in order:
-            fh.write(existing[addr] + "\n")
-    return added
-
-
-def archive_dead_otpgmail(cfg: Config, email: str, reason: str = "") -> bool:
-    """Chuyen 1 mail OtpGmail het han/huy/khoa ra khoi gmail_otpgmail.txt sang otpgmail_expired.txt."""
-    from otpgmail import parse_otpgmail_line
-
-    target = (email or "").strip().lower()
-    src_path = cfg.abs(cfg.otpgmail_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
-        return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_otpgmail_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("otpgmail_expired.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
-
-
 def read_gmail94_accounts(cfg: Config) -> dict[str, "Gmail94Order"]:
     """Doc tat ca tai khoan thue tu Gmail94.com trong gmail_gmail94.txt va gmail.txt."""
     from gmail94 import parse_gmail94_line
@@ -748,13 +538,11 @@ def rental_max_age_seconds(cfg: Config) -> int:
 def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[str, int]:
     """Tu dong xoa & chuyen sang *_expired.txt moi mail thue qua han theo cfg.rental_max_age_hours (0 = tat)."""
     from gmail94 import parse_gmail94_line
-    from otpaptm import parse_otpaptm_line
     from otpcodesms import parse_otpcodesms_line
-    from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
 
     eff_max_sec = rental_max_age_seconds(cfg) if max_age_sec is None else max(0, int(max_age_sec))
-    removed = {"otpgmail": 0, "gmail94": 0, "shopmailmmo": 0, "otpaptm": 0, "otpcodesms": 0}
+    removed = {"gmail94": 0, "shopmailmmo": 0, "otpcodesms": 0}
     if eff_max_sec <= 0:
         return removed
     eff_hours = max(1, int(round(eff_max_sec / 3600.0)))
@@ -804,17 +592,6 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[s
             except Exception:
                 pass
 
-    og_grace_sec = max(0, int(eff_max_sec) - 86400)
-    _prune_file(
-        cfg.otpgmail_gmail_file,
-        "otpgmail_expired.txt",
-        parse_otpgmail_line,
-        lambda a: int(getattr(a, "expires_at", 0) or 0) > 0 and now_ts >= (int(a.expires_at) + og_grace_sec),
-        lambda a, ln: (setattr(a, "expires_at", now_ts + 86400) or a.to_line())
-        if int(getattr(a, "expires_at", 0) or 0) <= 0
-        else ln,
-        "otpgmail",
-    )
     _prune_file(
         cfg.gmail94_gmail_file,
         "gmail94_expired.txt",
@@ -836,16 +613,6 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[s
         "shopmailmmo",
     )
     _prune_file(
-        cfg.otpaptm_gmail_file,
-        "otpaptm_expired.txt",
-        parse_otpaptm_line,
-        lambda a: int(getattr(a, "created_at", 0) or 0) > 0 and (now_ts - int(a.created_at)) >= eff_max_sec,
-        lambda a, ln: (setattr(a, "created_at", now_ts) or a.to_line())
-        if int(getattr(a, "created_at", 0) or 0) <= 0
-        else ln,
-        "otpaptm",
-    )
-    _prune_file(
         cfg.otpcodesms_gmail_file,
         "otpcodesms_expired.txt",
         parse_otpcodesms_line,
@@ -859,24 +626,19 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[s
 
 
 def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
-    """Tra ve danh sach (email, source) voi source = 'direct' | 'otpcodesms' | 'otpaptm' | 'shopmailmmo' | 'gmail94' | 'otpgmail'.
+    """Tra ve danh sach (email, source) voi source = 'direct' | 'otpcodesms' | 'shopmailmmo' | 'gmail94'.
 
-    Tu dong don sach mail thue qua han 3 ngay (72h) truoc khi nap.
-    Uu tien nhan dien: OtpCodeSMS -> 'otpcodesms'; OtpAPTM -> 'otpaptm'; ShopMailMMO -> 'shopmailmmo'; Gmail94 -> 'gmail94'; OtpGmail -> 'otpgmail'.
+    Tu dong don sach mail thue qua han theo cfg.rental_max_age_hours truoc khi nap.
     """
     from gmail94 import parse_gmail94_line
-    from otpaptm import parse_otpaptm_line
     from otpcodesms import parse_otpcodesms_line
-    from otpgmail import parse_otpgmail_line
     from shopmailmmo import parse_shopmailmmo_line
 
     prune_expired_rentals(cfg)
 
     otpcodesms_map = read_otpcodesms_accounts(cfg)
-    otpaptm_map = read_otpaptm_accounts(cfg)
     shopmailmmo_map = read_shopmailmmo_accounts(cfg)
     gmail94_map = read_gmail94_accounts(cfg)
-    otpgmail_map = read_otpgmail_accounts(cfg)
     tagged_in_main: dict[str, str] = {}
     main_order: list[str] = []
     main_path = cfg.abs(cfg.gmail_file)
@@ -893,13 +655,6 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
                         main_order.append(addr)
                     tagged_in_main[addr] = "otpcodesms"
                     continue
-                oa_acc = parse_otpaptm_line(raw)
-                if oa_acc is not None and "|otpaptm|" in raw.lower():
-                    addr = oa_acc.email
-                    if addr not in tagged_in_main:
-                        main_order.append(addr)
-                    tagged_in_main[addr] = "otpaptm"
-                    continue
                 smm_acc = parse_shopmailmmo_line(raw)
                 if smm_acc is not None and "|shopmailmmo|" in raw.lower():
                     addr = smm_acc.email
@@ -914,13 +669,6 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
                         main_order.append(addr)
                     tagged_in_main[addr] = "gmail94"
                     continue
-                og_acc = parse_otpgmail_line(raw)
-                if og_acc is not None:
-                    addr = og_acc.email
-                    if addr not in tagged_in_main:
-                        main_order.append(addr)
-                    tagged_in_main[addr] = "otpgmail"
-                    continue
                 parts = [p.strip() for p in raw.split("|")]
                 addr = parts[0].lower()
                 if "@" not in addr:
@@ -929,12 +677,8 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
                     main_order.append(addr)
                 if len(parts) >= 2 and parts[1].lower() == "otpcodesms":
                     tagged_in_main[addr] = "otpcodesms"
-                elif len(parts) >= 2 and parts[1].lower() == "otpaptm":
-                    tagged_in_main[addr] = "otpaptm"
                 elif len(parts) >= 2 and parts[1].lower() == "shopmailmmo":
                     tagged_in_main[addr] = "shopmailmmo"
-                elif len(parts) >= 2 and parts[1].lower() in ("otpgmail", "otpgmail_batch"):
-                    tagged_in_main[addr] = "otpgmail"
                 elif len(parts) >= 2 and parts[1].lower() == "gmail94":
                     tagged_in_main[addr] = "gmail94"
                 elif addr not in tagged_in_main:
@@ -948,14 +692,10 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
         seen.add(addr)
         if addr in otpcodesms_map or tagged_in_main.get(addr) == "otpcodesms":
             src = "otpcodesms"
-        elif addr in otpaptm_map or tagged_in_main.get(addr) == "otpaptm":
-            src = "otpaptm"
         elif addr in shopmailmmo_map or tagged_in_main.get(addr) == "shopmailmmo":
             src = "shopmailmmo"
         elif addr in gmail94_map or tagged_in_main.get(addr) == "gmail94":
             src = "gmail94"
-        elif addr in otpgmail_map or tagged_in_main.get(addr) == "otpgmail":
-            src = "otpgmail"
         else:
             src = "direct"
         entries.append((addr, src))
@@ -964,11 +704,6 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
             continue
         seen.add(addr)
         entries.append((addr, "otpcodesms"))
-    for addr in otpaptm_map:
-        if addr in seen:
-            continue
-        seen.add(addr)
-        entries.append((addr, "otpaptm"))
     for addr in shopmailmmo_map:
         if addr in seen:
             continue
@@ -979,11 +714,6 @@ def load_all_gmail_entries(cfg: Config) -> list[tuple[str, str]]:
             continue
         seen.add(addr)
         entries.append((addr, "gmail94"))
-    for addr in otpgmail_map:
-        if addr in seen:
-            continue
-        seen.add(addr)
-        entries.append((addr, "otpgmail"))
     return entries
 
 
@@ -1103,21 +833,13 @@ def read_created_counts(cfg: Config) -> dict[str, int]:
 
 
 def read_rental_timestamps(cfg: Config) -> dict[str, int]:
-    """Tra ve unix timestamp luc thue cua tung mail thue (ShopMailMMO, Gmail94, OtpGmail)."""
+    """Tra ve unix timestamp luc thue cua tung mail thue (ShopMailMMO, Gmail94, OtpCodeSMS)."""
     rented: dict[str, int] = {}
-    for addr, acc in read_otpgmail_accounts(cfg).items():
-        exp = int(getattr(acc, "expires_at", 0) or 0)
-        if exp > 86400:
-            rented[addr] = exp - 86400
     for addr, acc in read_gmail94_accounts(cfg).items():
         ts = int(getattr(acc, "created_at", 0) or 0)
         if ts > 0:
             rented[addr] = ts
     for addr, acc in read_shopmailmmo_accounts(cfg).items():
-        ts = int(getattr(acc, "created_at", 0) or 0)
-        if ts > 0:
-            rented[addr] = ts
-    for addr, acc in read_otpaptm_accounts(cfg).items():
         ts = int(getattr(acc, "created_at", 0) or 0)
         if ts > 0:
             rented[addr] = ts

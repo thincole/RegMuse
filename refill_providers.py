@@ -1,4 +1,4 @@
-"""Bo dieu phoi tu thue bu mail thong nhat cho 5 nha cung cap OTP."""
+"""Bo dieu phoi tu thue bu mail thong nhat cho 3 nha cung cap OTP (OtpCodeSMS, ShopMailMMO, Gmail94)."""
 from __future__ import annotations
 
 import time
@@ -8,15 +8,11 @@ from typing import Any, Callable
 from config import (
     Config,
     append_gmail94_accounts,
-    append_otpaptm_accounts,
     append_otpcodesms_accounts,
-    append_otpgmail_accounts,
     append_shopmailmmo_accounts,
 )
 from gmail94 import Gmail94FatalError
-from otpaptm import OtpAptmFatalError, is_otpaptm_out_of_stock
 from otpcodesms import OtpCodeSmsFatalError, is_otpcodesms_out_of_stock
-from otpgmail import OtpGmailFatalError
 from shopmailmmo import ShopMailMMOFatalError, is_out_of_stock_error
 
 
@@ -58,10 +54,6 @@ def _rent_otpcodesms(mb: Any, cfg: Config, qty: int) -> tuple[list[Any], dict[st
     return mb.client.rent(service=svc, version=ver, domain=dom, count=qty)
 
 
-def _rent_otpaptm(mb: Any, _cfg: Config, qty: int) -> tuple[list[Any], dict[str, Any]]:
-    return mb.client.rent(count=qty)
-
-
 def _rent_shopmailmmo(mb: Any, cfg: Config, qty: int) -> tuple[list[Any], dict[str, Any]]:
     svc = (cfg.shopmailmmo_service or "otp_gmail_museai").strip().lower() or "otp_gmail_museai"
     return mb.client.create_orders(service=svc, quantity=qty)
@@ -72,25 +64,10 @@ def _rent_gmail94(mb: Any, cfg: Config, qty: int) -> tuple[list[Any], dict[str, 
     return mb.client.create_orders(service=svc, quantity=qty)
 
 
-def _rent_otpgmail(mb: Any, cfg: Config, qty: int) -> tuple[list[Any], dict[str, Any]]:
-    svc = (cfg.otpgmail_service or "mta").strip() or "mta"
-    dom = (cfg.otpgmail_domain or "gmail.com").strip().lower() or "gmail.com"
-    wh = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
-    return mb.client.create_orders(service=svc, quantity=qty, domain=dom, warehouse=wh)
-
-
 def _cs_start_msg(cfg: Config, qty: int) -> str:
     ver = (cfg.otpcodesms_version or "v1").strip().lower() or "v1"
     svc = (cfg.otpcodesms_service or "").strip()
     return f"Pool thiếu mail -> đang thuê thêm {qty} Gmail ({ver.upper()}, dv={svc})..."
-
-
-def _og_start_msg(cfg: Config, qty: int) -> str:
-    svc = (cfg.otpgmail_service or "mta").strip() or "mta"
-    dom = (cfg.otpgmail_domain or "gmail.com").strip().lower() or "gmail.com"
-    wh = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
-    wh_txt = "tự chọn (99)" if wh == 99 else f"kho {wh}"
-    return f"Pool hết mail -> đang thuê thêm {qty} mail {svc} ({dom}, {wh_txt})..."
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -115,27 +92,6 @@ PROVIDERS: dict[str, ProviderSpec] = {
         start_msg=_cs_start_msg,
         check_meta_fatal=True,
         extra_success_tag=lambda c: ((c.otpcodesms_version or "v1").strip().lower() or "v1").upper(),
-    ),
-    "otpaptm": ProviderSpec(
-        name="otpaptm",
-        log_tag="[TỰ THUÊ BÙ OtpAPTM]",
-        stock_tag="[CANH KHO OtpAPTM]",
-        enable_attr="otpaptm_auto_refill",
-        api_key_attr="otpaptm_api_key",
-        max_attr="otpaptm_refill_max",
-        qty_attr="otpaptm_refill_qty",
-        file_attr="otpaptm_gmail_file",
-        mb_attr="otpaptm_mb",
-        accounts_attr="otpaptm_accounts",
-        fatal_exc=(OtpAptmFatalError,),
-        out_of_stock_fn=is_otpaptm_out_of_stock,
-        out_of_stock_wait_sec=30.0,
-        out_of_stock_reset_err=True,
-        append_fn=append_otpaptm_accounts,
-        fetch_orders=_rent_otpaptm,
-        start_msg=lambda _c, q: f"Pool thiếu mail -> đang thuê thêm {q} @icloud.com...",
-        balance_from_meta=True,
-        mail_noun="mail",
     ),
     "shopmailmmo": ProviderSpec(
         name="shopmailmmo",
@@ -184,27 +140,9 @@ PROVIDERS: dict[str, ProviderSpec] = {
         stock_msg_verb="canh vợt lại",
         mail_noun="Gmail",
     ),
-    "otpgmail": ProviderSpec(
-        name="otpgmail",
-        log_tag="[TỰ THUÊ BÙ]",
-        stock_tag="[TỰ THUÊ BÙ]",
-        enable_attr="otpgmail_auto_refill",
-        api_key_attr="otpgmail_api_key",
-        max_attr="otpgmail_refill_max",
-        qty_attr="otpgmail_refill_qty",
-        file_attr="otpgmail_gmail_file",
-        mb_attr="otpgmail_mb",
-        accounts_attr="otpgmail_accounts",
-        fatal_exc=(OtpGmailFatalError,),
-        append_fn=append_otpgmail_accounts,
-        fetch_orders=_rent_otpgmail,
-        start_msg=_og_start_msg,
-        empty_counts_as_error=True,
-        fatal_msg_prefix="Tắt thuê bù do OtpGmail",
-    ),
 }
 
-PROVIDER_ORDER: tuple[str, ...] = ("otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail")
+PROVIDER_ORDER: tuple[str, ...] = ("otpcodesms", "shopmailmmo", "gmail94")
 
 
 def active_refill_provider(runner: Any) -> str:

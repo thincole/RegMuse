@@ -15,10 +15,8 @@ from config import Config, append_redeemed, read_redeemed
 from mailbox import Mailbox, MailError, random_alias
 from names import month_label, random_dob, random_name
 from gmail94 import Gmail94FatalError
-from otpaptm import OtpAptmFatalError
 from otpcodesms import OtpCodeSmsFatalError
 from shopmailmmo import ShopMailMMOFatalError
-from otpgmail import OtpGmailFatalError, OtpGmailTruncatedError
 
 Log = Callable[[str], None]
 
@@ -573,14 +571,14 @@ def dismiss_popups(page: Page, log: Log) -> None:
 def muse_inbox(cfg: Config, email: str, otp_mode: str = "") -> str:
     """Muse gui OTP ve chinh email dang ky.
     - Domain alias (aptm.io.vn): doc thang hop thu do.
-    - Che do otpcodesms / otpaptm / shopmailmmo / gmail94 / otpgmail: doc thang email do.
+    - Che do otpcodesms / shopmailmmo / gmail94: doc thang email do.
     - Che do direct (Gmail that): doc qua hom admin (forward).
     """
     domain = email.rsplit("@", 1)[-1].lower()
     if domain == cfg.mail_domain.lower():
         return email
     mode = (otp_mode or cfg.gmail_otp_mode or "direct").strip().lower()
-    if mode in ("otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail"):
+    if mode in ("otpcodesms", "shopmailmmo", "gmail94"):
         return email
     return cfg.mail_admin
 
@@ -783,9 +781,7 @@ def muse_signup_native(
     """Dang ky Muse bang HTTP (curl_cffi), nap cookie vao context cho buoc Meta."""
     from gmail94 import Gmail94FatalError
     from muse_native import apply_cookies_to_context, dang_ky
-    from otpaptm import OtpAptmFatalError
     from otpcodesms import OtpCodeSmsFatalError
-    from otpgmail import OtpGmailFatalError
     from shopmailmmo import ShopMailMMOFatalError
 
     inbox = muse_inbox(cfg, email, otp_mode)
@@ -831,7 +827,7 @@ def muse_signup_native(
     )
     if captured_otp_exc:
         orig_exc = captured_otp_exc[-1]
-        if isinstance(orig_exc, (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError)):
+        if isinstance(orig_exc, (Gmail94FatalError, ShopMailMMOFatalError, OtpCodeSmsFatalError)):
             raise orig_exc
     if (stop_event is not None and stop_event.is_set()) or result.buoc == "cancelled" or result.ly_do == "dung_boi_nguoi_dung":
         raise FlowError("Đã dừng ngay")
@@ -1108,17 +1104,7 @@ def muse_signup(
                 raise FlowError("muse.ai từ chối gửi mã cho email này (bị giới hạn tần suất) - đổi gmail hoặc đợi")
             body = page.inner_text("body")[:220].replace("\n", " | ")
             raise FlowError(f"muse.ai không hiện ô nhập mã ({body})")
-        try:
-            code = mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
-        except OtpGmailTruncatedError as exc:
-            log(f"  ! {exc} -> bấm Gửi lại mã ngay")
-            since = mb.cursor(inbox)
-            try:
-                click_text(page, ["Gửi lại mã", "Resend"], log, timeout=15_000)
-            except Exception:
-                pass
-            page.wait_for_timeout(800)
-            code = mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
+        code = mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
     log(f"  + OTP Muse: {code}")
 
     stage = "otp"
@@ -1151,7 +1137,7 @@ def muse_signup(
         page.wait_for_timeout(800)
         try:
             new_code = mb.wait_code(inbox, since, 150, fallback_after=1000, match=email)
-        except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError):
+        except (Gmail94FatalError, ShopMailMMOFatalError, OtpCodeSmsFatalError):
             raise
         except MailError as exc:
             raise FlowError("Muse không gửi lại mã (nghi bị giới hạn tần suất): " + str(exc)) from exc

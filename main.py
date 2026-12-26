@@ -20,8 +20,6 @@ from config import (
     MAX_WORKERS,
     Config,
     append_gmail94_accounts,
-    append_otpgmail_accounts,
-    append_otpaptm_accounts,
     append_otpcodesms_accounts,
     append_shopmailmmo_accounts,
     load_all_gmail_entries,
@@ -31,8 +29,6 @@ from config import (
     read_created_stats,
     read_gmail94_accounts,
     read_gmail_states,
-    read_otpgmail_accounts,
-    read_otpaptm_accounts,
     read_otpcodesms_accounts,
     read_redeemed,
     read_rental_timestamps,
@@ -42,8 +38,6 @@ from config import (
 )
 from gmail94 import Gmail94Client, Gmail94Error, Gmail94FatalError
 from noise_export import export_existing_states
-from otpgmail import OtpGmailClient, OtpGmailError, OtpGmailFatalError
-from otpaptm import OtpAptmClient, OtpAptmError, OtpAptmFatalError
 from otpcodesms import (
     OTPCODESMS_VERSIONS,
     OtpCodeSmsClient,
@@ -55,10 +49,8 @@ from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
 from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
 from stats import compute_daily_stats, fmt_int_vn, fmt_vnd
-from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
 from vpn_lease import HubVpnLeaseClient, default_client_id
 import vpn_budget
-from webshare import WebshareClient, WebshareError, is_dynamic_proxy
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files, vpn_account_group
 
 APP_TITLE = "Reg Muse Acc - Trình đăng ký tài khoản Muse"
@@ -70,7 +62,6 @@ class App:
         self.cfg = load_config()
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.runner: Runner | None = None
-        self.test_vpn: OpenVPNManager | None = None
         self.worker: threading.Thread | None = None
         self.stop_event = threading.Event()
         self.force_stop_event = threading.Event()
@@ -193,23 +184,8 @@ class App:
         self.txt_proxy.grid(row=4, column=0, columnspan=3, sticky="we", pady=(0, 4))
         self.txt_proxy.bind("<KeyRelease>", lambda _e: self._refresh_proxy_count())
 
-        self.var_ws_key = tk.StringVar()
-        self.var_ws_show = tk.BooleanVar(value=False)
-        ws_row = ttk.Frame(left)
-        ws_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=(0, 4))
-        ttk.Label(ws_row, text="Webshare Key:", foreground="#0f766e").pack(side="left")
-        self.ent_ws_key = ttk.Entry(ws_row, textvariable=self.var_ws_key, show="*", width=22)
-        self.ent_ws_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(ws_row, text="Hiện", variable=self.var_ws_show, command=self._toggle_webshare_key).pack(
-            side="left", padx=(0, 4)
-        )
-        self.btn_ws_check = ttk.Button(ws_row, text="Check GB", width=9, command=self._check_webshare)
-        self.btn_ws_check.pack(side="left", padx=(0, 4))
-        self.btn_ws_load = ttk.Button(ws_row, text="Nạp Webshare", width=13, command=self._load_webshare_proxy)
-        self.btn_ws_load.pack(side="left")
-
         chk_row = ttk.Frame(left)
-        chk_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=(2, 0))
+        chk_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=(2, 0))
         ttk.Checkbutton(chk_row, text="Ẩn Chrome", variable=self.var_headless).pack(side="left")
         ttk.Checkbutton(chk_row, text="Chrome nhẹ (chặn ảnh/video)", variable=self.var_block_media).pack(side="left", padx=(10, 0))
         ttk.Checkbutton(chk_row, text="Xuất Noise (+kích VM)", variable=self.var_export_noise).pack(side="left", padx=(10, 0))
@@ -314,15 +290,8 @@ class App:
         mail = ttk.LabelFrame(top, text=" Mail OTP & Cách đọc Gmail ", padding=10)
         mail.pack(side="left", fill="both", expand=True, padx=(10, 0))
         self.var_otp_mode = tk.StringVar(value="auto")
-        self.var_og_key = tk.StringVar()
-        self.var_og_show = tk.BooleanVar(value=False)
-        self.var_og_domain = tk.StringVar(value="gmail.com")
-        self.var_og_warehouse = tk.StringVar(value="99 - Tự chọn (rẻ→đắt)")
-        self.var_og_qty = tk.StringVar(value="1")
-        self.var_og_auto_refill = tk.BooleanVar(value=False)
-        self.var_og_refill_qty = tk.StringVar(value="1")
-        self.var_og_refill_max = tk.StringVar(value="20")
-        self._og_mta_offers: list[dict] = []
+        self.var_refill_qty = tk.StringVar(value="5")
+        self.var_refill_max = tk.StringVar(value="200")
         self.var_g94_key = tk.StringVar()
         self.var_g94_show = tk.BooleanVar(value=False)
         self.var_g94_qty = tk.StringVar(value="5")
@@ -331,10 +300,6 @@ class App:
         self.var_smm_show = tk.BooleanVar(value=False)
         self.var_smm_qty = tk.StringVar(value="5")
         self.var_smm_auto_refill = tk.BooleanVar(value=False)
-        self.var_oa_key = tk.StringVar()
-        self.var_oa_show = tk.BooleanVar(value=False)
-        self.var_oa_qty = tk.StringVar(value="5")
-        self.var_oa_auto_refill = tk.BooleanVar(value=False)
         self.var_cs_key = tk.StringVar()
         self.var_cs_show = tk.BooleanVar(value=False)
         self.var_cs_ver = tk.StringVar(value="v4")
@@ -381,53 +346,19 @@ class App:
         ).pack(side="left", padx=(0, 4))
         ttk.Radiobutton(
             mode_row,
-            text="OtpGmail",
-            variable=self.var_otp_mode,
-            value="otpgmail",
-            command=self._on_otp_mode_change,
-        ).pack(side="left", padx=(0, 4))
-        ttk.Radiobutton(
-            mode_row,
             text="aptm",
             variable=self.var_otp_mode,
             value="direct",
             command=self._on_otp_mode_change,
         ).pack(side="left")
 
-        # An hien thi 3 dong OtpGmail theo yeu cau; giu widget an trong bo nho de tuong thich code cu
-        og_row = ttk.Frame(mail)
-        self.ent_og_key = ttk.Entry(og_row, textvariable=self.var_og_key, width=14, show="*")
-        self.btn_og_check = ttk.Button(og_row, text="Check dư / Kho", command=self._check_otpgmail_batches)
-
-        og_rent_row = ttk.Frame(mail)
-        self.cmb_og_domain = ttk.Combobox(
-            og_rent_row,
-            textvariable=self.var_og_domain,
-            values=("gmail.com", "icloud.com"),
-            width=10,
-            state="readonly",
-        )
-        self.cmb_og_warehouse = ttk.Combobox(
-            og_rent_row,
-            textvariable=self.var_og_warehouse,
-            values=(
-                "99 - Tự chọn (rẻ→đắt)",
-                "2 - Kho 2 (1,150đ)",
-                "3 - Kho 3 (1,690đ)",
-                "4 - Kho 4 (1,700đ)",
-            ),
-            width=24,
-            state="readonly",
-        )
-        self.btn_og_rent = ttk.Button(og_rent_row, text="Thuê mail", command=self._rent_otpgmail_orders)
-
         refill_shared_row = ttk.Frame(mail)
         refill_shared_row.grid(row=1, column=0, columnspan=3, sticky="we", pady=2)
         ttk.Label(refill_shared_row, text="Tự thuê bù:", foreground="#475569").pack(side="left")
         ttk.Label(refill_shared_row, text="Bù/lần:").pack(side="left", padx=(8, 2))
-        ttk.Entry(refill_shared_row, textvariable=self.var_og_refill_qty, width=3).pack(side="left")
+        ttk.Entry(refill_shared_row, textvariable=self.var_refill_qty, width=3).pack(side="left")
         ttk.Label(refill_shared_row, text="Trần tối đa:").pack(side="left", padx=(8, 2))
-        ttk.Entry(refill_shared_row, textvariable=self.var_og_refill_max, width=4).pack(side="left")
+        ttk.Entry(refill_shared_row, textvariable=self.var_refill_max, width=4).pack(side="left")
         ttk.Label(refill_shared_row, text="(0=∞)", foreground="#666").pack(side="left", padx=(3, 0))
 
         g94_row = ttk.Frame(mail)
@@ -543,44 +474,21 @@ class App:
         ).pack(side="left")
         mail.columnconfigure(1, weight=1)
 
-        vpn = ttk.LabelFrame(settings_wrap, text=" ProtonVPN — WireGuard (chỉ Chrome tool) / OpenVPN ", padding=12)
+        vpn = ttk.LabelFrame(settings_wrap, text=" ProtonVPN — WireGuard (chỉ Chrome tool) ", padding=12)
         vpn.pack(fill="x", pady=(12, 0))
-        self.var_vpn_enabled = tk.BooleanVar(value=False)
         self.var_wg_enabled = tk.BooleanVar(value=False)
-        self.var_vpn_proto = tk.StringVar(value="wg")
-        self.var_vpn_dir = tk.StringVar()
         self.var_wg_dir = tk.StringVar(value="wg")
-        self.var_vpn_user = tk.StringVar()
-        self.var_vpn_pass = tk.StringVar()
-        self.var_vpn_show_pass = tk.BooleanVar(value=False)
-        self.var_vpn_rotate = tk.StringVar(value="1")
         self.var_vpn_shuffle = tk.BooleanVar(value=False)
         self.var_wg_hub_lease = tk.BooleanVar(value=True)
         self.var_wg_client_id = tk.StringVar(value=default_client_id())
-        self.var_openvpn_exe = tk.StringVar()
         self.wg_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
         vpn_head = ttk.Frame(vpn)
         vpn_head.grid(row=0, column=0, columnspan=3, sticky="we", pady=(0, 3))
         ttk.Checkbutton(
             vpn_head,
-            text="Bật ProtonVPN",
-            variable=self.var_vpn_enabled,
-            command=self._on_vpn_proto_change,
-        ).pack(side="left")
-        ttk.Radiobutton(
-            vpn_head,
-            text="WireGuard (.conf — riêng Chrome)",
-            variable=self.var_vpn_proto,
-            value="wg",
-            command=self._on_vpn_proto_change,
-        ).pack(side="left", padx=(8, 4))
-        ttk.Radiobutton(
-            vpn_head,
-            text="OpenVPN (.ovpn)",
-            variable=self.var_vpn_proto,
-            value="ovpn",
-            command=self._on_vpn_proto_change,
+            text="Bật ProtonVPN WireGuard (.conf — riêng Chrome, không đổi IP máy)",
+            variable=self.var_wg_enabled,
         ).pack(side="left")
 
         vpn_info_row = ttk.Frame(vpn)
@@ -588,8 +496,7 @@ class App:
         self.lbl_vpn_info = ttk.Label(vpn_info_row, text="", foreground="#555")
         self.lbl_vpn_info.pack(side="left")
 
-        self.var_active_vpn_dir = tk.StringVar()
-        self._file_row(vpn, 2, "Thư mục VPN:", self.var_active_vpn_dir, self._pick_vpn_dir)
+        self._file_row(vpn, 2, "Thư mục WG:", self.var_wg_dir, self._pick_vpn_dir)
 
         ovpn_pick_row = ttk.Frame(vpn)
         ovpn_pick_row.grid(row=3, column=0, columnspan=3, sticky="we", pady=3)
@@ -601,33 +508,14 @@ class App:
         self.btn_vpn_good.pack(side="right", padx=(0, 3))
         ttk.Button(ovpn_pick_row, text="Tải lại", width=6, command=lambda: self._load_vpn_server_list(preserve_selection=True)).pack(side="right", padx=(0, 3))
 
-        cred = ttk.Frame(vpn)
-        cred.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(cred, text="User:").pack(side="left")
-        ttk.Entry(cred, textvariable=self.var_vpn_user, width=14).pack(side="left", fill="x", expand=True, padx=(4, 6))
-        ttk.Label(cred, text="Pass:").pack(side="left")
-        self.ent_vpn_pass = ttk.Entry(cred, textvariable=self.var_vpn_pass, width=14, show="*")
-        self.ent_vpn_pass.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(
-            cred,
-            text="Hiện",
-            variable=self.var_vpn_show_pass,
-            command=self._toggle_vpn_pass,
-        ).pack(side="left")
-
         opts = ttk.Frame(vpn)
-        opts.grid(row=5, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(opts, text="Đổi mỗi:").pack(side="left")
-        ttk.Entry(opts, textvariable=self.var_vpn_rotate, width=4).pack(side="left", padx=(4, 6))
+        opts.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Checkbutton(opts, text="Ngẫu nhiên", variable=self.var_vpn_shuffle).pack(side="left")
-        self.btn_vpn_off = ttk.Button(opts, text="Ngắt", command=self._disconnect_test_vpn, state="disabled")
-        self.btn_vpn_off.pack(side="right")
         self.btn_vpn_test = ttk.Button(opts, text="Test IP", command=self._test_vpn)
-        self.btn_vpn_test.pack(side="right", padx=(0, 4))
-        ttk.Button(opts, text="exe...", width=5, command=self._pick_openvpn_exe).pack(side="right", padx=(0, 4))
+        self.btn_vpn_test.pack(side="right")
 
         hub_vpn_row = ttk.Frame(vpn)
-        hub_vpn_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=(3, 0))
+        hub_vpn_row.grid(row=5, column=0, columnspan=3, sticky="we", pady=(3, 0))
         ttk.Checkbutton(
             hub_vpn_row,
             text="Chia VPN qua Hub (chống trùng 3 máy)",
@@ -675,7 +563,6 @@ class App:
         self.lbl_gmail_count.pack(side="left")
         ttk.Button(g_bar, text="Tải lại", width=6, command=lambda: self._load_gmail_list(preserve_selection=True)).pack(side="right")
         ttk.Button(g_bar, text="Bỏ", width=4, command=self._unselect_all_gmails).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="OtpGmail", width=9, command=lambda: self._select_only_source("otpgmail")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Gmail94", width=8, command=lambda: self._select_only_source("gmail94")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="ShopMMO", width=9, command=lambda: self._select_only_source("shopmailmmo")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="CodeSMS", width=8, command=lambda: self._select_only_source("otpcodesms")).pack(side="right", padx=(0, 3))
@@ -1043,7 +930,6 @@ class App:
         self.var_muse_http_region.set((getattr(cfg, "muse_http_region", "US") or "US").strip().upper()[:2] or "US")
         self.txt_proxy.delete("1.0", "end")
         self.txt_proxy.insert("1.0", cfg.proxy or "")
-        self.var_ws_key.set(cfg.webshare_api_key or "")
         self.var_sheet_id.set(cfg.sheet_id)
         self.var_sheet_name.set(cfg.sheet_name)
         self.var_sheet_json.set(cfg.sheet_json)
@@ -1053,22 +939,14 @@ class App:
         self.var_hub_key.set(cfg.hub_api_key or "ThinAPTM")
         mode = (cfg.gmail_otp_mode or "auto").strip().lower()
         self.var_otp_mode.set(
-            mode if mode in ("auto", "otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail", "direct") else "auto"
+            mode if mode in ("auto", "otpcodesms", "shopmailmmo", "gmail94", "direct") else "auto"
         )
-        self.var_og_key.set(cfg.otpgmail_api_key or "")
-        dom = (cfg.otpgmail_domain or "gmail.com").strip().lower()
-        self.var_og_domain.set(dom if dom in ("gmail.com", "icloud.com") else "gmail.com")
-        saved_og_wh = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
-        self._refresh_og_warehouses(preferred_wh=saved_og_wh)
-        self.var_og_auto_refill.set(bool(cfg.otpgmail_auto_refill))
-        self.var_og_refill_qty.set(str(max(1, int(cfg.otpgmail_refill_qty or 1))))
-        self.var_og_refill_max.set(str(max(0, int(cfg.otpgmail_refill_max if cfg.otpgmail_refill_max is not None else 20))))
+        self.var_refill_qty.set(str(max(1, int(cfg.auto_refill_qty or 5))))
+        self.var_refill_max.set(str(max(0, int(cfg.auto_refill_max if cfg.auto_refill_max is not None else 200))))
         self.var_g94_key.set(cfg.gmail94_api_key or "")
         self.var_g94_auto_refill.set(bool(cfg.gmail94_auto_refill))
         self.var_smm_key.set(cfg.shopmailmmo_api_key or "")
         self.var_smm_auto_refill.set(bool(cfg.shopmailmmo_auto_refill))
-        self.var_oa_key.set(cfg.otpaptm_api_key or "")
-        self.var_oa_auto_refill.set(False)
         self.var_cs_key.set(cfg.otpcodesms_api_key or "")
         self.var_cs_ver.set(normalize_version(cfg.otpcodesms_version))
         self.var_cs_service.set(cfg.otpcodesms_service or "")
@@ -1080,35 +958,13 @@ class App:
         self.var_mail_domain.set(cfg.mail_domain)
         self.var_referral.set(cfg.referral_code)
         self.var_auto_invite.set(bool(cfg.auto_invite))
-        self.var_vpn_dir.set(cfg.vpn_dir or "ovpn")
         self.var_wg_dir.set(cfg.wg_dir or "wg")
-        if cfg.wg_enabled:
-            self.var_vpn_enabled.set(True)
-            self.var_vpn_proto.set("wg")
-            self.var_active_vpn_dir.set(cfg.wg_dir or "wg")
-        elif cfg.vpn_enabled:
-            self.var_vpn_enabled.set(True)
-            self.var_vpn_proto.set("ovpn")
-            self.var_active_vpn_dir.set(cfg.vpn_dir or "ovpn")
-        else:
-            self.var_vpn_enabled.set(False)
-            self.var_vpn_proto.set("wg")
-            self.var_active_vpn_dir.set(cfg.wg_dir or "wg")
-        vpn_u, vpn_p = (cfg.vpn_user or "").strip(), (cfg.vpn_pass or "").strip()
-        if not (vpn_u and vpn_p):
-            fu, fp = read_auth_file(cfg.abs(cfg.vpn_dir or "ovpn"))
-            vpn_u = vpn_u or fu
-            vpn_p = vpn_p or fp
-        self.var_vpn_user.set(vpn_u)
-        self.var_vpn_pass.set(vpn_p)
-        self.var_vpn_rotate.set(str(max(1, int(cfg.vpn_rotate_every or 1))))
-        self.var_vpn_shuffle.set(bool(cfg.wg_shuffle if self.var_vpn_proto.get() == "wg" else cfg.vpn_shuffle))
+        self.var_wg_enabled.set(bool(cfg.wg_enabled))
+        self.var_vpn_shuffle.set(bool(cfg.wg_shuffle))
         self.var_wg_hub_lease.set(bool(getattr(cfg, "wg_hub_lease", True)))
         self.var_wg_client_id.set((getattr(cfg, "wg_client_id", "") or "").strip() or default_client_id())
-        self.var_openvpn_exe.set(cfg.openvpn_exe or find_openvpn(""))
         self._on_otp_mode_change()
-        saved_srv = cfg.wg_selected_files if self.var_vpn_proto.get() == "wg" else cfg.vpn_selected_files
-        self._load_vpn_server_list(saved_selection=saved_srv)
+        self._load_vpn_server_list(saved_selection=cfg.wg_selected_files)
         self._load_gmail_list(saved_selection=cfg.selected_gmails, sync_accounts=False)
         self._refresh_proxy_count()
 
@@ -1128,7 +984,6 @@ class App:
         reg_raw = (self.var_muse_http_region.get() or "US").strip().upper()
         cfg.muse_http_region = reg_raw[:2] if len(reg_raw) >= 2 and reg_raw[:2].isalpha() else "US"
         cfg.proxy = self.txt_proxy.get("1.0", "end").strip()
-        cfg.webshare_api_key = self.var_ws_key.get().strip()
         cfg.sheet_id = self.var_sheet_id.get().strip()
         cfg.sheet_name = self.var_sheet_name.get().strip() or "Sheet1"
         cfg.sheet_json = self.var_sheet_json.get().strip()
@@ -1138,35 +993,26 @@ class App:
         cfg.hub_api_key = self.var_hub_key.get().strip() or "ThinAPTM"
         mode = self.var_otp_mode.get()
         cfg.gmail_otp_mode = (
-            mode if mode in ("auto", "otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail", "direct") else "auto"
+            mode if mode in ("auto", "otpcodesms", "shopmailmmo", "gmail94", "direct") else "auto"
         )
-        cfg.otpgmail_api_key = self.var_og_key.get().strip()
-        cfg.otpgmail_service = "mta"
-        cfg.otpgmail_domain = (self.var_og_domain.get() or "gmail.com").strip().lower()
-        cfg.otpgmail_warehouse = self._selected_otpgmail_warehouse()
-        cfg.otpgmail_auto_refill = bool(self.var_og_auto_refill.get())
-        cfg.otpgmail_refill_qty = max(1, min(self._int(self.var_og_refill_qty.get(), 1), 50))
-        cfg.otpgmail_refill_max = max(0, self._int(self.var_og_refill_max.get(), 20))
+        cfg.auto_refill_qty = max(1, min(self._int(self.var_refill_qty.get(), 5), 50))
+        cfg.auto_refill_max = max(0, self._int(self.var_refill_max.get(), 200))
         cfg.gmail94_api_key = self.var_g94_key.get().strip()
         cfg.gmail94_service = "museai"
         cfg.gmail94_auto_refill = bool(self.var_g94_auto_refill.get())
-        cfg.gmail94_refill_qty = cfg.otpgmail_refill_qty
-        cfg.gmail94_refill_max = cfg.otpgmail_refill_max
+        cfg.gmail94_refill_qty = cfg.auto_refill_qty
+        cfg.gmail94_refill_max = cfg.auto_refill_max
         cfg.shopmailmmo_api_key = self.var_smm_key.get().strip()
         cfg.shopmailmmo_service = "otp_gmail_museai"
         cfg.shopmailmmo_auto_refill = bool(self.var_smm_auto_refill.get())
-        cfg.shopmailmmo_refill_qty = cfg.otpgmail_refill_qty
-        cfg.shopmailmmo_refill_max = cfg.otpgmail_refill_max
-        cfg.otpaptm_api_key = self.var_oa_key.get().strip()
-        cfg.otpaptm_auto_refill = False
-        cfg.otpaptm_refill_qty = cfg.otpgmail_refill_qty
-        cfg.otpaptm_refill_max = cfg.otpgmail_refill_max
+        cfg.shopmailmmo_refill_qty = cfg.auto_refill_qty
+        cfg.shopmailmmo_refill_max = cfg.auto_refill_max
         cfg.otpcodesms_api_key = self.var_cs_key.get().strip()
         cfg.otpcodesms_version = normalize_version(self.var_cs_ver.get())
         cfg.otpcodesms_service = self._selected_otpcodesms_service()
         cfg.otpcodesms_auto_refill = bool(self.var_cs_auto_refill.get())
-        cfg.otpcodesms_refill_qty = cfg.otpgmail_refill_qty
-        cfg.otpcodesms_refill_max = cfg.otpgmail_refill_max
+        cfg.otpcodesms_refill_qty = cfg.auto_refill_qty
+        cfg.otpcodesms_refill_max = cfg.auto_refill_max
         cfg.rental_max_age_hours = self._selected_rental_age_hours()
         cfg.squeeze_max_ok_per_wave = self._selected_squeeze_cap()
         cfg.mail_api_base = self.var_mail_api.get().strip().rstrip("/")
@@ -1175,26 +1021,12 @@ class App:
         cfg.referral_code = self.var_referral.get().strip().upper()
         cfg.auto_invite = bool(self.var_auto_invite.get())
         cfg.selected_gmails = self._get_selected_gmails()
-        use_proton = bool(self.var_vpn_enabled.get())
-        is_wg = self.var_vpn_proto.get() == "wg"
-        cfg.wg_enabled = use_proton and is_wg
-        cfg.vpn_enabled = use_proton and (not is_wg)
+        cfg.wg_enabled = bool(self.var_wg_enabled.get())
         cfg.wg_hub_lease = bool(self.var_wg_hub_lease.get())
         cfg.wg_client_id = (self.var_wg_client_id.get() or "").strip() or default_client_id()
-        if is_wg:
-            cfg.wg_dir = self.var_active_vpn_dir.get().strip() or "wg"
-            self.var_wg_dir.set(cfg.wg_dir)
-            cfg.wg_selected_files = self._get_selected_ovpn_files()
-            cfg.wg_shuffle = bool(self.var_vpn_shuffle.get())
-        else:
-            cfg.vpn_dir = self.var_active_vpn_dir.get().strip() or "ovpn"
-            self.var_vpn_dir.set(cfg.vpn_dir)
-            cfg.vpn_selected_files = self._get_selected_ovpn_files()
-            cfg.vpn_shuffle = bool(self.var_vpn_shuffle.get())
-        cfg.vpn_user = self.var_vpn_user.get().strip()
-        cfg.vpn_pass = self.var_vpn_pass.get().strip()
-        cfg.vpn_rotate_every = max(1, self._int(self.var_vpn_rotate.get(), 1))
-        cfg.openvpn_exe = self.var_openvpn_exe.get().strip()
+        cfg.wg_dir = self.var_wg_dir.get().strip() or "wg"
+        cfg.wg_selected_files = self._get_selected_ovpn_files()
+        cfg.wg_shuffle = bool(self.var_vpn_shuffle.get())
         return cfg
 
     # ------------------------------------------------------------ gmail list
@@ -1219,23 +1051,17 @@ class App:
         selected = len(selected_list)
         n_real = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "direct")
         n_cs = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "otpcodesms")
-        n_oa = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "otpaptm")
         n_smm = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "shopmailmmo")
         n_g94 = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "gmail94")
-        n_og = sum(1 for m in selected_list if self.gmail_sources.get(m, "direct") == "otpgmail")
         segs = []
         if n_real:
             segs.append(f"{n_real} thật")
         if n_cs:
             segs.append(f"{n_cs} CS")
-        if n_oa:
-            segs.append(f"{n_oa} iCloud")
         if n_smm:
             segs.append(f"{n_smm} SMM")
         if n_g94:
             segs.append(f"{n_g94} G94")
-        if n_og:
-            segs.append(f"{n_og} OG")
         detail = f" ({', '.join(segs)})" if segs else ""
         self.lbl_gmail_count.configure(
             text=f"Chọn: {selected}/{total}{detail}",
@@ -1248,15 +1074,11 @@ class App:
         """Hien thong tin nguon doc OTP cua email trong danh sach."""
         cur = self.gmail_sources.get(email, "direct")
         if cur == "otpcodesms":
-            self._log(f"[OTPCODESMS] {email} đọc OTP qua API otpcodesms.site ({self.cfg.otpcodesms_gmail_file}, tự động).")
-        elif cur == "otpaptm":
-            self._log(f"[OTPAPTM] {email} đọc OTP qua API otp.aptm.io.vn ({self.cfg.otpaptm_gmail_file}, tự động).")
+            self._log(f"[OTPCODESMS] {email} đọc OTP qua API otpcodesms.com ({self.cfg.otpcodesms_gmail_file}, tự động).")
         elif cur == "shopmailmmo":
             self._log(f"[SHOPMAILMMO] {email} đọc OTP qua API ShopMailMMO.com ({self.cfg.shopmailmmo_gmail_file}, tự động).")
         elif cur == "gmail94":
             self._log(f"[GMAIL94] {email} đọc OTP qua API Gmail94.com ({self.cfg.gmail94_gmail_file}, tự động).")
-        elif cur == "otpgmail":
-            self._log(f"[OTPGMAIL] {email} đọc OTP từ OtpGmail ({self.cfg.otpgmail_gmail_file}, tự động).")
         else:
             self._log(f"[APTM] {email} đọc OTP forward qua {self.cfg.mail_admin}.")
 
@@ -1324,14 +1146,10 @@ class App:
 
         if src == "otpcodesms":
             b_txt, b_bg, b_fg, b_abg = "CodeSMS", "#ffedd5", "#c2410c", "#fed7aa"
-        elif src == "otpaptm":
-            b_txt, b_bg, b_fg, b_abg = "iCloud", "#e0e7ff", "#4338ca", "#c7d2fe"
         elif src == "shopmailmmo":
             b_txt, b_bg, b_fg, b_abg = "ShopMMO", "#ccfbf1", "#0f766e", "#99f6e4"
         elif src == "gmail94":
             b_txt, b_bg, b_fg, b_abg = "Gmail94", "#e0f2fe", "#0284c7", "#bae6fd"
-        elif src == "otpgmail":
-            b_txt, b_bg, b_fg, b_abg = "OtpGmail", "#f3e8ff", "#7c3aed", "#e9d5ff"
         else:
             b_txt, b_bg, b_fg, b_abg = "Thật→aptm", "#fef3c7", "#b45309", "#fde68a"
         badge = tk.Button(
@@ -1407,10 +1225,8 @@ class App:
 
         tmp_cfg = Config(
             gmail_file=self.var_gmail.get().strip() or "gmail.txt",
-            otpgmail_gmail_file=self.cfg.otpgmail_gmail_file,
             gmail94_gmail_file=self.cfg.gmail94_gmail_file,
             shopmailmmo_gmail_file=self.cfg.shopmailmmo_gmail_file,
-            otpaptm_gmail_file=self.cfg.otpaptm_gmail_file,
             otpcodesms_gmail_file=self.cfg.otpcodesms_gmail_file,
             rental_max_age_hours=self._selected_rental_age_hours(),
             used_file=self.cfg.used_file,
@@ -1447,10 +1263,8 @@ class App:
         elif saved_set and any(g in saved_set for g in gmails):
             target_set = saved_set
         elif saved_selection is not None and len(saved_selection) == 0 and (
-            self.var_og_auto_refill.get()
-            or self.var_g94_auto_refill.get()
+            self.var_g94_auto_refill.get()
             or self.var_smm_auto_refill.get()
-            or self.var_oa_auto_refill.get()
             or self.var_cs_auto_refill.get()
         ):
             target_set = set()
@@ -1623,174 +1437,24 @@ class App:
 
     def _sync_live_auto_refill(self) -> None:
         """Ap dung ngay lap tuc viec bat/tat Tu thue bu vao Runner dang chay (khong can bam DUNG)."""
-        og_on = bool(self.var_og_auto_refill.get())
         g94_on = bool(self.var_g94_auto_refill.get())
         smm_on = bool(self.var_smm_auto_refill.get())
-        oa_on = False
         cs_on = bool(self.var_cs_auto_refill.get())
-        self.cfg.otpgmail_auto_refill = og_on
         self.cfg.gmail94_auto_refill = g94_on
         self.cfg.shopmailmmo_auto_refill = smm_on
-        self.cfg.otpaptm_auto_refill = oa_on
         self.cfg.otpcodesms_auto_refill = cs_on
         if self.runner is not None:
-            self.runner.cfg.otpgmail_auto_refill = og_on
             self.runner.cfg.gmail94_auto_refill = g94_on
             self.runner.cfg.shopmailmmo_auto_refill = smm_on
-            self.runner.cfg.otpaptm_auto_refill = oa_on
             self.runner.cfg.otpcodesms_auto_refill = cs_on
-            if og_on or g94_on or smm_on or oa_on or cs_on:
+            if g94_on or smm_on or cs_on:
                 # Reset co tam dung (vd het tien/loi x5 truoc do) de tool thu thue bu lai ngay
                 self.runner._refill_exhausted = False
                 self.runner._refill_consec_err = 0
                 self.runner._refill_next_try_at = 0.0
             if self.running:
-                active = (
-                    "OtpCodeSMS" if cs_on else (
-                        "OtpAPTM" if oa_on else (
-                            "ShopMailMMO" if smm_on else ("Gmail94" if g94_on else ("OtpGmail" if og_on else "TẮT"))
-                        )
-                    )
-                )
+                active = "OtpCodeSMS" if cs_on else ("ShopMailMMO" if smm_on else ("Gmail94" if g94_on else "TẮT"))
                 self._log(f"[TỰ THUÊ BÙ] Cập nhật trực tiếp trong phiên đang chạy: {active}")
-
-    def _on_og_auto_refill_toggle(self) -> None:
-        if self.var_og_auto_refill.get():
-            self.var_loop_gmails.set(True)
-            self.var_g94_auto_refill.set(False)
-            self.var_smm_auto_refill.set(False)
-            self.var_oa_auto_refill.set(False)
-            self.var_cs_auto_refill.set(False)
-        self._sync_live_auto_refill()
-
-    def _toggle_otpgmail_key(self) -> None:
-        self.ent_og_key.configure(show="" if self.var_og_show.get() else "*")
-
-    def _selected_otpgmail_warehouse(self) -> int:
-        raw = (self.var_og_warehouse.get() or "").strip()
-        head = raw.split("-", 1)[0].strip()
-        return self._int(head, 99)
-
-    def _refresh_og_warehouses(self, preferred_wh: int | None = None) -> None:
-        dom = (self.var_og_domain.get() or "gmail.com").strip().lower()
-        cur_wh = preferred_wh if preferred_wh is not None else self._selected_otpgmail_warehouse()
-        opts: list[str] = ["99 - Tự chọn (rẻ→đắt)"]
-        matched_offers = [
-            o for o in self._og_mta_offers
-            if str(o.get("domain") or "gmail.com").strip().lower() == dom
-        ]
-        if matched_offers:
-            matched_offers.sort(key=lambda o: (int(o.get("price") or 0), int(o.get("warehouse") or 0)))
-            for o in matched_offers:
-                wh = int(o.get("warehouse") or 0)
-                price = int(o.get("price") or 0)
-                stock = int(o.get("stock") or 0)
-                st_txt = f"còn {stock:,}" if stock > 0 else "Hết"
-                opts.append(f"{wh} - Kho {wh} ({price:,}đ | {st_txt})")
-        elif dom == "icloud.com":
-            opts.extend(["3 - Kho 3 (350đ)", "2 - Kho 2 (500đ)"])
-        else:
-            opts.extend(["2 - Kho 2 (1,150đ)", "3 - Kho 3 (1,690đ)", "4 - Kho 4 (1,700đ)"])
-        self.cmb_og_warehouse.configure(values=tuple(opts))
-        pick = next((opt for opt in opts if opt.startswith(f"{cur_wh} -")), opts[0])
-        self.var_og_warehouse.set(pick)
-
-    def _set_otpgmail_buttons(self, state: str) -> None:
-        self.btn_og_check.configure(state=state)
-        self.btn_og_rent.configure(state=state)
-
-    def _check_otpgmail_batches(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpgmail_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpGmail API Key (og_...).")
-            return
-        self._set_otpgmail_buttons("disabled")
-        self._log("[OTPGMAIL] Đang kiểm tra số dư & kho muse.ai (mta)...")
-
-        def _worker() -> None:
-            try:
-                cli = OtpGmailClient(cfg.otpgmail_api_key, base=cfg.otpgmail_api_base)
-                bal = cli.balance()
-                services = cli.list_services()
-                mta = next((s for s in services if s.code.lower() == "mta"), None)
-                mta_offers = list(mta.offers) if mta is not None else []
-                dom = cfg.otpgmail_domain or "gmail.com"
-                self._log_threadsafe(f"[OTPGMAIL] Số dư: {bal:,}đ | muse.ai (mta, {dom})")
-                dom_offers = [o for o in mta_offers if str(o.get("domain") or "gmail.com").lower() == dom]
-                dom_offers.sort(key=lambda o: (int(o.get("price") or 0), int(o.get("warehouse") or 0)))
-                for o in dom_offers:
-                    wh = int(o.get("warehouse") or 0)
-                    st = int(o.get("stock") or 0)
-                    pr = int(o.get("price") or 0)
-                    self._log_threadsafe(f"  * Kho {wh}: {pr:,}đ | tồn {st:,}")
-
-                def _upd() -> None:
-                    self._og_mta_offers = mta_offers
-                    self._refresh_og_warehouses(preferred_wh=cfg.otpgmail_warehouse)
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _upd)
-            except (OtpGmailFatalError, OtpGmailError, Exception) as exc:
-                self._log_threadsafe(f"[OTPGMAIL] Lỗi kiểm tra: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _rent_otpgmail_orders(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpgmail_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpGmail API Key (og_...).")
-            return
-        qty = max(1, min(self._int(self.var_og_qty.get(), 1), 200))
-        svc = "mta"
-        dom = cfg.otpgmail_domain or "gmail.com"
-        wh = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
-        wh_txt = "tự chọn (99)" if wh == 99 else f"kho {wh}"
-        self._set_otpgmail_buttons("disabled")
-        self._log(f"[OTPGMAIL] Đang thuê {qty} mail muse.ai (mta, {dom}, {wh_txt}) qua POST /v1/orders...")
-
-        def _worker() -> None:
-            try:
-                cli = OtpGmailClient(cfg.otpgmail_api_key, base=cfg.otpgmail_api_base)
-                mails, meta = cli.create_orders(service=svc, quantity=qty, domain=dom, warehouse=wh)
-                if not mails:
-                    raise OtpGmailError("POST /v1/orders không trả về email nào")
-                og_path = cfg.abs(cfg.otpgmail_gmail_file)
-                added = append_otpgmail_accounts(og_path, mails)
-                emails = [m.email for m in mails]
-                bal_txt = ""
-                try:
-                    bal_txt = f", còn dư {cli.balance():,}đ"
-                except Exception:
-                    pass
-                partial = meta.get("partial")
-                part_txt = ""
-                if isinstance(partial, dict):
-                    reason = partial.get("reason") if isinstance(partial.get("reason"), dict) else {}
-                    part_txt = f" | giao thiếu {partial.get('missing')} ({reason.get('message') or reason.get('code') or ''})"
-                self._log_threadsafe(
-                    f"[OTPGMAIL] Thuê thành công {len(mails)}/{qty} mail (tổng {meta['total_vnd']:,}đ{bal_txt}{part_txt}) "
-                    f"-> lưu {added} mới vào {cfg.otpgmail_gmail_file}"
-                )
-                for m in mails:
-                    self._log_threadsafe(f"  + {m.email} (đơn {m.order_id}, kho {m.warehouse}, {m.price:,}đ)")
-
-                def _apply() -> None:
-                    self._load_gmail_list(saved_selection=emails, sync_accounts=True)
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _apply)
-            except (OtpGmailFatalError, OtpGmailError, Exception) as exc:
-                self._log_threadsafe(f"[OTPGMAIL] Lỗi thuê mail: {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
 
     def _toggle_gmail94_key(self) -> None:
         self.ent_g94_key.configure(show="" if self.var_g94_show.get() else "*")
@@ -1798,9 +1462,7 @@ class App:
     def _on_g94_auto_refill_toggle(self) -> None:
         if self.var_g94_auto_refill.get():
             self.var_loop_gmails.set(True)
-            self.var_og_auto_refill.set(False)
             self.var_smm_auto_refill.set(False)
-            self.var_oa_auto_refill.set(False)
             self.var_cs_auto_refill.set(False)
         self._sync_live_auto_refill()
 
@@ -1810,21 +1472,7 @@ class App:
     def _on_smm_auto_refill_toggle(self) -> None:
         if self.var_smm_auto_refill.get():
             self.var_loop_gmails.set(True)
-            self.var_og_auto_refill.set(False)
             self.var_g94_auto_refill.set(False)
-            self.var_oa_auto_refill.set(False)
-            self.var_cs_auto_refill.set(False)
-        self._sync_live_auto_refill()
-
-    def _toggle_otpaptm_key(self) -> None:
-        pass
-
-    def _on_oa_auto_refill_toggle(self) -> None:
-        if self.var_oa_auto_refill.get():
-            self.var_loop_gmails.set(True)
-            self.var_og_auto_refill.set(False)
-            self.var_g94_auto_refill.set(False)
-            self.var_smm_auto_refill.set(False)
             self.var_cs_auto_refill.set(False)
         self._sync_live_auto_refill()
 
@@ -1970,10 +1618,8 @@ class App:
     def _on_cs_auto_refill_toggle(self) -> None:
         if self.var_cs_auto_refill.get():
             self.var_loop_gmails.set(True)
-            self.var_og_auto_refill.set(False)
             self.var_g94_auto_refill.set(False)
             self.var_smm_auto_refill.set(False)
-            self.var_oa_auto_refill.set(False)
         self._sync_live_auto_refill()
 
     def _check_otpcodesms(self) -> None:
@@ -2083,72 +1729,6 @@ class App:
                 self.root.after(0, _refresh)
             except (OtpCodeSmsFatalError, OtpCodeSmsError, Exception) as exc:
                 self._log_threadsafe(f"[OTPCODESMS] ! {exc}")
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _check_otpaptm(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpaptm_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpAPTM API Key (ic_...).")
-            return
-        self.btn_oa_check.configure(state="disabled")
-
-        def _worker() -> None:
-            try:
-                cli = OtpAptmClient(cfg.otpaptm_api_key, cfg.otpaptm_api_base)
-                info = cli.balance()
-                self._log_threadsafe(
-                    f"[OTPAPTM] TK: {info.get('username') or 'OK'} | "
-                    f"Số dư: {info['balance']:,}đ | giá: {info['price_per_email']:,}đ/mail | tồn kho: {info['stock']:,}"
-                )
-            except (OtpAptmFatalError, OtpAptmError, Exception) as exc:
-                self._log_threadsafe(f"[OTPAPTM] ! {exc}")
-            finally:
-                self.root.after(0, self._on_otp_mode_change)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _rent_otpaptm(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.otpaptm_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập OtpAPTM API Key (ic_...).")
-            return
-        qty = max(1, min(self._int(self.var_oa_qty.get(), 1), 50))
-        self.btn_oa_rent.configure(state="disabled")
-        self.btn_oa_check.configure(state="disabled")
-        self._log(f"[OTPAPTM] Đang thuê {qty} email @icloud.com (otp.aptm.io.vn)...")
-
-        def _worker() -> None:
-            try:
-                cli = OtpAptmClient(cfg.otpaptm_api_key, cfg.otpaptm_api_base)
-                orders, meta = cli.rent(count=qty)
-                if not orders:
-                    raise OtpAptmError("OtpAPTM không trả về tài khoản nào.")
-                added = append_otpaptm_accounts(cfg.abs(cfg.otpaptm_gmail_file), orders)
-                bal_txt = f" | còn dư {meta['balance']:,}đ" if meta.get("balance") is not None else ""
-                new_addrs = [o.email for o in orders]
-                self._log_threadsafe(
-                    f"[OTPAPTM] Đã thuê {len(orders)}/{qty} @icloud.com (tổng {meta['total_vnd']:,}đ, {added} mới{bal_txt}): "
-                    + ", ".join(new_addrs[:5])
-                    + (" ..." if len(new_addrs) > 5 else "")
-                )
-
-                def _refresh() -> None:
-                    self._load_gmail_list(saved_selection=new_addrs, sync_accounts=False)
-                    self.var_otp_mode.set("auto")
-                    save_config(self._collect())
-                    self._on_otp_mode_change()
-
-                self.root.after(0, _refresh)
-            except (OtpAptmFatalError, OtpAptmError, Exception) as exc:
-                self._log_threadsafe(f"[OTPAPTM] ! {exc}")
                 self.root.after(0, self._on_otp_mode_change)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -2313,7 +1893,6 @@ class App:
 
     def _on_otp_mode_change(self) -> None:
         state = "disabled" if self.running else "normal"
-        self._set_otpgmail_buttons(state)
         self.btn_g94_check.configure(state=state)
         self.btn_g94_rent.configure(state=state)
         self.btn_smm_check.configure(state=state)
@@ -2339,30 +1918,10 @@ class App:
         if path:
             self.var_sheet_json.set(path)
 
-    def _on_vpn_proto_change(self) -> None:
-        is_wg = self.var_vpn_proto.get() == "wg"
-        if is_wg:
-            self.var_active_vpn_dir.set(self.var_wg_dir.get().strip() or "wg")
-            saved = self.cfg.wg_selected_files
-        else:
-            self.var_active_vpn_dir.set(self.var_vpn_dir.get().strip() or "ovpn")
-            saved = self.cfg.vpn_selected_files
-        self._load_vpn_server_list(preserve_selection=False, saved_selection=saved)
-
     def _pick_vpn_dir(self) -> None:
-        is_wg = self.var_vpn_proto.get() == "wg"
-        title = "Chọn thư mục chứa file WireGuard .conf ProtonVPN" if is_wg else "Chọn thư mục chứa file .ovpn ProtonVPN"
-        path = filedialog.askdirectory(title=title, initialdir=BASE_DIR)
+        path = filedialog.askdirectory(title="Chọn thư mục chứa file WireGuard .conf ProtonVPN", initialdir=BASE_DIR)
         if path:
-            self.var_active_vpn_dir.set(path)
-            if is_wg:
-                self.var_wg_dir.set(path)
-            else:
-                self.var_vpn_dir.set(path)
-                fu, fp = read_auth_file(path)
-                if fu and fp and not (self.var_vpn_user.get().strip() and self.var_vpn_pass.get().strip()):
-                    self.var_vpn_user.set(fu)
-                    self.var_vpn_pass.set(fp)
+            self.var_wg_dir.set(path)
             self._load_vpn_server_list(preserve_selection=False)
 
     def _get_selected_ovpn_files(self) -> list[str]:
@@ -2378,16 +1937,15 @@ class App:
         preserve_selection: bool = False,
         saved_selection: list[str] | None = None,
     ) -> None:
-        is_wg = self.var_vpn_proto.get() == "wg"
         had_prev = bool(self.vpn_file_vars)
         prev_sel = set(self._get_selected_ovpn_files()) if preserve_selection else set()
         for child in self.ovpn_checks_frame.winfo_children():
             child.destroy()
         self.vpn_file_vars.clear()
 
-        raw_dir = self.var_active_vpn_dir.get().strip() or ("wg" if is_wg else "ovpn")
+        raw_dir = self.var_wg_dir.get().strip() or "wg"
         resolved = raw_dir if os.path.isabs(raw_dir) else os.path.join(BASE_DIR, raw_dir)
-        files = list_wg_files(resolved) if is_wg else list_ovpn_files(resolved)
+        files = list_wg_files(resolved)
         names = [os.path.basename(f).lower() for f in files]
 
         saved_set = {s.strip().lower() for s in (saved_selection or []) if s.strip()}
@@ -2396,17 +1954,11 @@ class App:
         elif saved_set and any(n in saved_set for n in names):
             target = saved_set
         else:
-            if is_wg:
-                target = set(names)
-            else:
-                clean_ca = {n for n in names if n == "ca_clean.ovpn"}
-                target = clean_ca if clean_ca else set(names)
+            target = set(names)
 
         if not names:
-            hint = "(bỏ file .conf ProtonVPN vào thư mục wg/)" if is_wg else "(chưa thấy file .ovpn)"
-            ttk.Label(self.ovpn_checks_frame, text=hint, foreground="#888").pack(side="left")
+            ttk.Label(self.ovpn_checks_frame, text="(bỏ file .conf ProtonVPN vào thư mục wg/)", foreground="#888").pack(side="left")
         else:
-            # Dua cac server dang duoc chon len dau de nhin thay ngay khi loc 'IP ngon'
             ordered_names = sorted(names, key=lambda n: (0 if n in target else 1, n))
             for name in ordered_names[:12]:
                 var = tk.BooleanVar(value=(name in target))
@@ -2418,7 +1970,6 @@ class App:
                 ).pack(side="left", padx=(0, 4))
                 self.vpn_file_vars.append((name, var))
             if len(ordered_names) > 12:
-                # Cac file vuot qua 12 van duoc giu trang thai chon
                 for name in ordered_names[12:]:
                     self.vpn_file_vars.append((name, tk.BooleanVar(value=(name in target))))
                 ttk.Label(self.ovpn_checks_frame, text=f"+{len(ordered_names) - 12}", foreground="#0f766e").pack(side="left")
@@ -2431,16 +1982,15 @@ class App:
         self._refresh_vpn_info()
 
     def _select_good_ips(self) -> None:
-        """Doc cot G (IP) tu Google Sheet / CSV va chi tich chon cac server VPN da reg thanh cong."""
+        """Doc cot G (IP) tu Google Sheet / CSV va chi tich chon cac server WireGuard da reg thanh cong."""
         if self.running:
             return
         cfg = self._collect()
-        is_wg = self.var_vpn_proto.get() == "wg"
-        raw_dir = self.var_active_vpn_dir.get().strip() or ("wg" if is_wg else "ovpn")
+        raw_dir = self.var_wg_dir.get().strip() or "wg"
         resolved = raw_dir if os.path.isabs(raw_dir) else os.path.join(BASE_DIR, raw_dir)
-        files = list_wg_files(resolved) if is_wg else list_ovpn_files(resolved)
+        files = list_wg_files(resolved)
         if not files:
-            messagebox.showwarning(APP_TITLE, f"Chưa thấy file VPN nào trong thư mục:\n{resolved}")
+            messagebox.showwarning(APP_TITLE, f"Chưa thấy file WireGuard nào trong thư mục:\n{resolved}")
             return
         self.btn_vpn_good.configure(state="disabled", text="Đọc...")
         self._log("[IP NGON] Đang đọc danh sách IP thành công từ cột G Google Sheet...")
@@ -2460,20 +2010,16 @@ class App:
                         messagebox.showwarning(APP_TITLE, f"Chưa đọc được IP thành công ở cột G:\n{err}")
                         return
                     if not matched:
-                        mode_txt = "WireGuard (.conf)" if is_wg else "OpenVPN (.ovpn)"
                         found_names = ", ".join(sorted((good.get("file_counts") or {}).keys())) or "(chỉ có IP thô)"
                         self._log(
-                            f"[IP NGON] Đọc {ok_rows} dòng từ {src_txt} nhưng không có file {mode_txt} nào khớp trong {resolved} (cột G có: {found_names})."
+                            f"[IP NGON] Đọc {ok_rows} dòng từ {src_txt} nhưng không có file WireGuard (.conf) nào khớp trong {resolved} (cột G có: {found_names})."
                         )
                         messagebox.showwarning(
                             APP_TITLE,
-                            f"Đã đọc {ok_rows} dòng OK từ {src_txt}, nhưng không khớp file {mode_txt} nào trong:\n{resolved}\n\nCột G đang có: {found_names}",
+                            f"Đã đọc {ok_rows} dòng OK từ {src_txt}, nhưng không khớp file WireGuard (.conf) nào trong:\n{resolved}\n\nCột G đang có: {found_names}",
                         )
                         return
-                    if is_wg:
-                        self.cfg.wg_selected_files = list(matched)
-                    else:
-                        self.cfg.vpn_selected_files = list(matched)
+                    self.cfg.wg_selected_files = list(matched)
                     self._load_vpn_server_list(preserve_selection=False, saved_selection=matched)
                     updated_cfg = self._collect()
                     save_config(updated_cfg)
@@ -2492,158 +2038,36 @@ class App:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _pick_openvpn_exe(self) -> None:
-        initial = os.path.dirname(self.var_openvpn_exe.get().strip()) if self.var_openvpn_exe.get().strip() else r"C:\Program Files\OpenVPN\bin"
-        path = filedialog.askopenfilename(
-            title="Chọn openvpn.exe",
-            initialdir=initial if os.path.isdir(initial) else BASE_DIR,
-            filetypes=[("Executable", "*.exe"), ("All", "*.*")],
-        )
-        if path:
-            self.var_openvpn_exe.set(path)
-            self._refresh_vpn_info()
-
-    def _toggle_vpn_pass(self) -> None:
-        self.ent_vpn_pass.configure(show="" if self.var_vpn_show_pass.get() else "*")
-
     def _refresh_vpn_info(self) -> None:
-        is_wg = self.var_vpn_proto.get() == "wg"
-        raw_dir = self.var_active_vpn_dir.get().strip() or ("wg" if is_wg else "ovpn")
+        raw_dir = self.var_wg_dir.get().strip() or "wg"
         resolved = raw_dir if os.path.isabs(raw_dir) else os.path.join(BASE_DIR, raw_dir)
-        if is_wg:
-            total = len(list_wg_files(resolved))
-            sel_names = self._get_selected_ovpn_files()
-            sel = len(sel_names)
-            acc_groups = sorted({vpn_account_group(n) for n in sel_names}) if sel_names else ["acc1"]
-            eff_cap = min(WireGuardPool.MAX_TUNNELS_PER_ACCOUNT * max(1, len(acc_groups)), WireGuardPool.MAX_CONCURRENT_TUNNELS)
-            wp_ok = bool(find_wireproxy(self.cfg.wireproxy_exe))
-            mb_txt = f"chung máy {eff_cap}/{vpn_budget.MACHINE_MAX_VPNS} VPN"
-            try:
-                bs = vpn_budget.get_snapshot()
-                if bs.get("total_live", 0) > 0:
-                    mb_txt = f"máy {bs['total_live']}/{bs['max_vpns']} VPN (còn {bs['free_machine_slots']})"
-            except Exception:
-                pass
-            parts = [
-                f"{sel}/{total} .conf",
-                f"{len(acc_groups)} acc ({mb_txt})",
-                "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe",
-                "Không đổi IP máy",
-            ]
-            color = "#0f766e" if (sel > 0 and wp_ok) else ("#b45309" if self.var_vpn_enabled.get() else "#666")
-            self.lbl_vpn_info.configure(text=" | ".join(parts), foreground=color)
-            return
-
-        total = len(list_ovpn_files(resolved))
-        sel = len(self._get_selected_ovpn_files())
-        admin_ok = is_admin()
-        exe_ok = bool(find_openvpn(self.var_openvpn_exe.get().strip()))
-        auth_ok = bool((self.var_vpn_user.get().strip() and self.var_vpn_pass.get().strip()) or all(read_auth_file(resolved)))
-        parts = [f"{sel}/{total} .ovpn"]
-        if auth_ok:
-            parts.append("auth OK")
-        parts.append("Admin OK" if admin_ok else "Chưa Admin")
-        if not exe_ok:
-            parts.append("Thiếu openvpn.exe")
-        color = "#0f766e" if (sel > 0 and admin_ok and exe_ok and auth_ok) else ("#b45309" if self.var_vpn_enabled.get() else "#666")
+        total = len(list_wg_files(resolved))
+        sel_names = self._get_selected_ovpn_files()
+        sel = len(sel_names)
+        acc_groups = sorted({vpn_account_group(n) for n in sel_names}) if sel_names else ["acc1"]
+        eff_cap = min(WireGuardPool.MAX_TUNNELS_PER_ACCOUNT * max(1, len(acc_groups)), WireGuardPool.MAX_CONCURRENT_TUNNELS)
+        wp_ok = bool(find_wireproxy(self.cfg.wireproxy_exe))
+        mb_txt = f"chung máy {eff_cap}/{vpn_budget.MACHINE_MAX_VPNS} VPN"
+        try:
+            bs = vpn_budget.get_snapshot()
+            if bs.get("total_live", 0) > 0:
+                mb_txt = f"máy {bs['total_live']}/{bs['max_vpns']} VPN (còn {bs['free_machine_slots']})"
+        except Exception:
+            pass
+        parts = [
+            f"{sel}/{total} .conf",
+            f"{len(acc_groups)} acc ({mb_txt})",
+            "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe",
+            "Không đổi IP máy",
+        ]
+        color = "#0f766e" if (sel > 0 and wp_ok) else ("#b45309" if self.var_wg_enabled.get() else "#666")
         self.lbl_vpn_info.configure(text=" | ".join(parts), foreground=color)
 
     def _refresh_proxy_count(self) -> None:
         raw = self.txt_proxy.get("1.0", "end")
         lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
         n = len(lines)
-        if n == 0:
-            self.lbl_proxy_count.configure(text="")
-        elif any(is_dynamic_proxy(ln) for ln in lines):
-            txt = "(Xoay động — vô hạn IP)" if n == 1 else f"({n} proxy xoay động)"
-            self.lbl_proxy_count.configure(text=txt)
-        else:
-            self.lbl_proxy_count.configure(text=f"({n} proxy)")
-
-    def _toggle_webshare_key(self) -> None:
-        self.ent_ws_key.configure(show="" if self.var_ws_show.get() else "*")
-
-    def _set_webshare_buttons(self, state: str) -> None:
-        self.btn_ws_check.configure(state=state)
-        self.btn_ws_load.configure(state=state)
-
-    def _check_webshare(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.webshare_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập Webshare API Token.")
-            return
-        self._set_webshare_buttons("disabled")
-        self._log("[WEBSHARE] Đang kiểm tra gói & dung lượng băng thông...")
-
-        def _worker() -> None:
-            try:
-                s = WebshareClient(cfg.webshare_api_key).summary()
-                lim = s["bandwidth_limit_gb"]
-                rem_txt = (
-                    f"còn {s['remaining_mb']:,.1f} MB ({s['remaining_gb']:.3f}/{lim:g} GB)"
-                    if lim > 0
-                    else "không giới hạn GB"
-                )
-                exp_txt = f" | hết hạn {s['end_date']}" if s.get("end_date") else ""
-                self._log_threadsafe(
-                    f"[WEBSHARE] Gói #{s['plan_id']} ({s['subtype']}, {s['status']}) | "
-                    f"Đã dùng: {s['used_mb']:,.2f} MB | {rem_txt}{exp_txt} | "
-                    f"Requests: {s['requests_successful']:,}/{s['requests_total']:,} OK"
-                )
-            except (WebshareError, Exception) as exc:
-                self._log_threadsafe(f"[WEBSHARE] ! {exc}")
-            finally:
-                self.root.after(0, lambda: self._set_webshare_buttons("disabled" if self.running else "normal"))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _load_webshare_proxy(self) -> None:
-        if self.running:
-            return
-        cfg = self._collect()
-        save_config(cfg)
-        if not cfg.webshare_api_key:
-            messagebox.showerror(APP_TITLE, "Chưa nhập Webshare API Token.")
-            return
-        self._set_webshare_buttons("disabled")
-        self._log("[WEBSHARE] Đang lấy thông tin Backbone proxy & nạp cấu hình xoay động...")
-
-        def _worker() -> None:
-            try:
-                s = WebshareClient(cfg.webshare_api_key).summary()
-                tpl = s.get("gateway_template") or ""
-                if not tpl:
-                    raise WebshareError("API /proxy/config/ không trả về username/password Backbone.")
-
-                def _apply() -> None:
-                    self.txt_proxy.delete("1.0", "end")
-                    self.txt_proxy.insert("1.0", tpl)
-                    self.var_vpn_enabled.set(False)
-                    self._refresh_proxy_count()
-                    self._refresh_vpn_info()
-                    updated = self._collect()
-                    save_config(updated)
-                    lim = s["bandwidth_limit_gb"]
-                    rem_txt = (
-                        f"còn {s['remaining_mb']:,.1f} MB ({s['remaining_gb']:.3f}/{lim:g} GB)"
-                        if lim > 0
-                        else "không giới hạn"
-                    )
-                    self._log(
-                        f"[WEBSHARE] Đã nạp proxy xoay động ({s['subtype']}, {rem_txt}) vào ô Proxy "
-                        f"& tự tắt ProtonVPN! Mỗi luồng sẽ lấy 1 IP dân cư sạch riêng (sticky {updated.webshare_countries})."
-                    )
-                    self._set_webshare_buttons("disabled" if self.running else "normal")
-
-                self.root.after(0, _apply)
-            except (WebshareError, Exception) as exc:
-                self._log_threadsafe(f"[WEBSHARE] ! {exc}")
-                self.root.after(0, lambda: self._set_webshare_buttons("disabled" if self.running else "normal"))
-
-        threading.Thread(target=_worker, daemon=True).start()
+        self.lbl_proxy_count.configure(text="" if n == 0 else f"({n} proxy)")
 
     def _load_and_filter_proxy_file(self) -> None:
         """Chon file .txt danh sach proxy -> quet song song chi giu cac proxy HTTP song -> nap vao o Proxy."""
@@ -2780,73 +2204,34 @@ class App:
         save_config(cfg)
         self._refresh_vpn_info()
         self.btn_vpn_test.configure(state="disabled")
-        is_wg = self.var_vpn_proto.get() == "wg"
-        self._settings_log(f"[TEST {'WG' if is_wg else 'VPN'}] Đang kiểm tra kết nối IP...")
+        self._settings_log("[TEST WG] Đang kiểm tra kết nối IP WireGuard...")
 
         def _worker() -> None:
             try:
-                if is_wg:
-                    pool = WireGuardPool(
-                        wg_source=cfg.abs(cfg.wg_dir),
-                        wireproxy_exe=cfg.abs(cfg.wireproxy_exe) if cfg.wireproxy_exe else "",
-                        timeout=max(15.0, float(cfg.vpn_timeout_seconds or 20)),
-                        shuffle=cfg.wg_shuffle,
-                        selected_files=cfg.wg_selected_files,
-                        log=self._log_threadsafe,
-                    )
-                    pool.validate()
-                    tunnel = pool.acquire(max_tries=1)
-                    try:
-                        self._settings_log(
-                            f"[TEST WG] Thành công: {tunnel.name} -> Exit IP {tunnel.exit_ip} "
-                            f"(proxy nội bộ {tunnel.proxy_url}, máy thật giữ nguyên IP!)",
-                            level="ok",
-                        )
-                    finally:
-                        pool.release(tunnel)
-                    return
-
-                if self.test_vpn is not None:
-                    self.test_vpn.disconnect()
-                    self.test_vpn = None
-                mgr = OpenVPNManager(
-                    ovpn_source=cfg.abs(cfg.vpn_dir),
-                    username=cfg.vpn_user,
-                    password=cfg.vpn_pass,
-                    openvpn_exe=cfg.openvpn_exe,
-                    timeout=cfg.vpn_timeout_seconds,
-                    verify_ip=True,
-                    shuffle=cfg.vpn_shuffle,
-                    selected_files=cfg.vpn_selected_files,
+                pool = WireGuardPool(
+                    wg_source=cfg.abs(cfg.wg_dir),
+                    wireproxy_exe=cfg.abs(cfg.wireproxy_exe) if cfg.wireproxy_exe else "",
+                    timeout=max(15.0, float(cfg.vpn_timeout_seconds or 20)),
+                    shuffle=cfg.wg_shuffle,
+                    selected_files=cfg.wg_selected_files,
                     log=self._log_threadsafe,
                 )
-                mgr.validate()
-                name, ip = mgr.rotate(max_tries=1)
-                self.test_vpn = mgr
-                self._settings_log(f"[TEST VPN] Thành công: {name} -> IP {ip}", level="ok")
-                self.root.after(0, lambda: self.btn_vpn_off.configure(state="normal"))
-            except (VPNError, WGError) as exc:
-                self._settings_log(f"[TEST VPN] Lỗi: {exc}", level="err")
+                pool.validate()
+                tunnel = pool.acquire(max_tries=1)
+                try:
+                    self._settings_log(
+                        f"[TEST WG] Thành công: {tunnel.name} -> Exit IP {tunnel.exit_ip} "
+                        f"(proxy nội bộ {tunnel.proxy_url}, máy thật giữ nguyên IP!)",
+                        level="ok",
+                    )
+                finally:
+                    pool.release(tunnel)
+            except WGError as exc:
+                self._settings_log(f"[TEST WG] Lỗi: {exc}", level="err")
             except Exception as exc:
-                self._settings_log(f"[TEST VPN] Lỗi: {exc}", level="err")
+                self._settings_log(f"[TEST WG] Lỗi: {exc}", level="err")
             finally:
                 self.root.after(0, lambda: self.btn_vpn_test.configure(state="normal"))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _disconnect_test_vpn(self) -> None:
-        if self.test_vpn is None:
-            return
-        mgr = self.test_vpn
-        self.test_vpn = None
-        self.btn_vpn_off.configure(state="disabled")
-
-        def _worker() -> None:
-            try:
-                mgr.disconnect()
-                self._settings_log("[TEST VPN] Đã ngắt kết nối VPN.")
-            except Exception as exc:
-                self._settings_log(f"[TEST VPN] Lỗi ngắt VPN: {exc}", level="err")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2862,14 +2247,6 @@ class App:
                 return
             if not (cfg.otpcodesms_service or "").strip():
                 messagebox.showerror(APP_TITLE, "Đang bật 'Tự bù CodeSMS' nhưng chưa chọn/nhập mã dịch vụ (ô DV).")
-                return
-            if not cfg.loop_gmails:
-                cfg.loop_gmails = True
-                self.var_loop_gmails.set(True)
-                save_config(cfg)
-        if cfg.otpaptm_auto_refill:
-            if not (cfg.otpaptm_api_key or "").strip():
-                messagebox.showerror(APP_TITLE, "Đang bật 'Tự thuê bù OtpAPTM' nhưng chưa nhập OtpAPTM API Key (ic_...).")
                 return
             if not cfg.loop_gmails:
                 cfg.loop_gmails = True
@@ -2891,32 +2268,20 @@ class App:
                 cfg.loop_gmails = True
                 self.var_loop_gmails.set(True)
                 save_config(cfg)
-        if cfg.otpgmail_auto_refill:
-            if not (cfg.otpgmail_api_key or "").strip():
-                messagebox.showerror(APP_TITLE, "Đang bật 'Tự thuê bù khi hết pool' nhưng chưa nhập OtpGmail API Key.")
-                return
-            if not cfg.loop_gmails:
-                cfg.loop_gmails = True
-                self.var_loop_gmails.set(True)
-                save_config(cfg)
         selected = self._get_selected_gmails()
         has_auto_refill = (
             cfg.loop_gmails
             and (
                 (cfg.otpcodesms_auto_refill and bool((cfg.otpcodesms_api_key or "").strip()) and bool((cfg.otpcodesms_service or "").strip()))
-                or (cfg.otpaptm_auto_refill and bool((cfg.otpaptm_api_key or "").strip()))
                 or (cfg.shopmailmmo_auto_refill and bool((cfg.shopmailmmo_api_key or "").strip()))
                 or (cfg.gmail94_auto_refill and bool((cfg.gmail94_api_key or "").strip()))
-                or (cfg.otpgmail_auto_refill and bool((cfg.otpgmail_api_key or "").strip()))
             )
         )
         if not selected and not has_auto_refill:
             if (
                 not os.path.isfile(cfg.abs(cfg.gmail_file))
                 and not os.path.isfile(cfg.abs(cfg.otpcodesms_gmail_file))
-                and not os.path.isfile(cfg.abs(cfg.otpaptm_gmail_file))
                 and not os.path.isfile(cfg.abs(cfg.shopmailmmo_gmail_file))
-                and not os.path.isfile(cfg.abs(cfg.otpgmail_gmail_file))
                 and not os.path.isfile(cfg.abs(cfg.gmail94_gmail_file))
             ):
                 messagebox.showerror(APP_TITLE, f"Không thấy file gmail:\n{cfg.abs(cfg.gmail_file)}")
@@ -2927,7 +2292,7 @@ class App:
         for addr in selected:
             if cfg.gmail_otp_mode == "auto":
                 src = self.gmail_sources.get(addr, "direct")
-                if src in ("otpcodesms", "otpaptm", "shopmailmmo", "gmail94", "otpgmail"):
+                if src in ("otpcodesms", "shopmailmmo", "gmail94"):
                     needed_modes.add(src)
                 else:
                     needed_modes.add("direct")
@@ -2947,22 +2312,6 @@ class App:
                 messagebox.showerror(
                     APP_TITLE,
                     f"Không thấy request_id OtpCodeSMS cho {missing_cs[0]}. Hãy bấm 'Thuê CodeSMS' hoặc bật 'Tự bù CodeSMS'.",
-                )
-                return
-        if "otpaptm" in needed_modes:
-            oa_map = read_otpaptm_accounts(cfg)
-            if not (cfg.otpaptm_api_key or "").strip():
-                messagebox.showerror(APP_TITLE, "Có email OtpAPTM nhưng chưa nhập OtpAPTM API Key (ic_...).")
-                return
-            missing_oa = [
-                a for a in selected
-                if (cfg.gmail_otp_mode == "otpaptm" or self.gmail_sources.get(a) == "otpaptm")
-                and a not in oa_map
-            ]
-            if missing_oa:
-                messagebox.showerror(
-                    APP_TITLE,
-                    f"Không thấy rental_id OtpAPTM cho {missing_oa[0]}. Hãy bấm 'Thuê iCloud' hoặc bật 'Tự thuê bù OtpAPTM'.",
                 )
                 return
         if "shopmailmmo" in needed_modes:
@@ -2994,21 +2343,6 @@ class App:
                     f"Không thấy order_id Gmail94 cho {missing_g94[0]}. Hãy bấm 'Thuê Gmail94' hoặc bật 'Tự thuê bù Gmail94'.",
                 )
                 return
-        if "otpgmail" in needed_modes:
-            og_map = read_otpgmail_accounts(cfg)
-            has_og_key = bool((cfg.otpgmail_api_key or "").strip())
-            need_key = [
-                a for a in selected
-                if (cfg.gmail_otp_mode == "otpgmail" or self.gmail_sources.get(a) == "otpgmail")
-                and not (a in og_map and og_map[a].can_poll_proxy())
-            ]
-            if need_key and not has_og_key:
-                messagebox.showerror(
-                    APP_TITLE,
-                    "Có email OtpGmail cần đọc qua API nhưng chưa nhập OtpGmail API Key.\n"
-                    "Hãy nhập API Key (og_...) rồi bấm 'Thuê mail' (hoặc dán dòng email|proxyUrl cho Kho 1).",
-                )
-                return
         if cfg.wg_enabled:
             if not cfg.wg_selected_files:
                 messagebox.showerror(
@@ -3026,25 +2360,6 @@ class App:
             except WGError as exc:
                 messagebox.showerror(APP_TITLE, f"Lỗi cấu hình ProtonVPN WireGuard (.conf):\n{exc}")
                 return
-        if cfg.vpn_enabled:
-            if not cfg.vpn_selected_files:
-                messagebox.showerror(APP_TITLE, "Chưa tích chọn server .ovpn nào trong khung ProtonVPN.")
-                return
-            try:
-                OpenVPNManager(
-                    ovpn_source=cfg.abs(cfg.vpn_dir),
-                    username=cfg.vpn_user,
-                    password=cfg.vpn_pass,
-                    openvpn_exe=cfg.openvpn_exe,
-                    selected_files=cfg.vpn_selected_files,
-                ).validate()
-            except VPNError as exc:
-                messagebox.showerror(APP_TITLE, f"Lỗi cấu hình ProtonVPN (.ovpn):\n{exc}")
-                return
-        if self.test_vpn is not None:
-            self.test_vpn.disconnect()
-            self.test_vpn = None
-            self.btn_vpn_off.configure(state="disabled")
         self.running = True
         self.stop_event.clear()
         self.force_stop_event.clear()
@@ -3057,8 +2372,6 @@ class App:
         self.btn_vpn_test.configure(state="disabled")
         self.btn_vpn_good.configure(state="disabled")
         self.btn_proxy_filter.configure(state="disabled")
-        self._set_webshare_buttons("disabled")
-        self._set_otpgmail_buttons("disabled")
         self.btn_g94_check.configure(state="disabled")
         self.btn_g94_rent.configure(state="disabled")
         self.btn_smm_check.configure(state="disabled")
@@ -3097,7 +2410,6 @@ class App:
         self.btn_vpn_test.configure(state="normal")
         self.btn_vpn_good.configure(state="normal")
         self.btn_proxy_filter.configure(state="normal")
-        self._set_webshare_buttons("normal")
         self._on_otp_mode_change()
         self._load_gmail_list(preserve_selection=True, sync_accounts=False)
         self._refresh_session_stats()
@@ -3225,12 +2537,6 @@ class App:
                     self.runner.request_force_stop()
                 except Exception:
                     pass
-        if self.test_vpn is not None:
-            try:
-                self.test_vpn.disconnect()
-            except Exception:
-                pass
-            self.test_vpn = None
         if self.runner is not None:
             try:
                 self.runner.cleanup()

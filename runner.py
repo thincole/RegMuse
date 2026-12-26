@@ -14,10 +14,7 @@ from config import (
     MAX_WORKERS,
     Config,
     append_created,
-    append_otpgmail_accounts,
     archive_dead_gmail94,
-    archive_dead_otpgmail,
-    archive_dead_otpaptm,
     archive_dead_otpcodesms,
     archive_dead_shopmailmmo,
     load_all_gmail_entries,
@@ -25,8 +22,6 @@ from config import (
     read_created_stats,
     read_gmail94_accounts,
     read_gmails,
-    read_otpgmail_accounts,
-    read_otpaptm_accounts,
     read_otpcodesms_accounts,
     read_rental_timestamps,
     read_shopmailmmo_accounts,
@@ -40,15 +35,11 @@ from gmail94 import Gmail94FatalError, Gmail94Mailbox
 from gmail_pool import GmailPoolScheduler
 from mailbox import Mailbox, RoutedMailbox, random_alias
 from noise_export import export_from_context, import_account_to_hub, snapshot_context_cookies
-from otpgmail import OtpGmailFatalError, OtpGmailMailbox
-from otpaptm import OtpAptmFatalError, OtpAptmMailbox
 from otpcodesms import OtpCodeSmsFatalError, OtpCodeSmsMailbox
 from refill_providers import active_refill_provider, try_refill_provider
 from sheet import SheetWriter
 from shopmailmmo import ShopMailMMOFatalError, ShopMailMMOMailbox
-from vpn import OpenVPNManager, VPNAuthError, VPNError
 from vpn_lease import HubVpnLeaseClient
-from webshare import expand_proxy_template, format_webshare_label, is_dynamic_proxy, parse_countries
 from wireguard_proxy import WGError, WireGuardPool, WireGuardTunnel
 
 Log = Callable[[str], None]
@@ -112,18 +103,6 @@ class Runner:
             min(1.5, max(1.0, float(cfg.mail_poll_seconds or 4.0))),
             cfg.mail_timeout_seconds,
         )
-        self.otpgmail_accounts = read_otpgmail_accounts(cfg)
-        self.otpgmail_mb: OtpGmailMailbox | None = (
-            OtpGmailMailbox(
-                api_key=cfg.otpgmail_api_key,
-                base=cfg.otpgmail_api_base,
-                accounts=self.otpgmail_accounts,
-                poll=max(float(cfg.mail_poll_seconds), 4.0),
-                timeout=cfg.mail_timeout_seconds,
-            )
-            if (self.otpgmail_accounts or self.otp_mode == "otpgmail" or (cfg.otpgmail_api_key or "").strip())
-            else None
-        )
         self.gmail94_accounts = read_gmail94_accounts(cfg)
         self.gmail94_mb: Gmail94Mailbox | None = (
             Gmail94Mailbox(
@@ -148,18 +127,6 @@ class Runner:
             if (self.shopmailmmo_accounts or self.otp_mode == "shopmailmmo" or (cfg.shopmailmmo_api_key or "").strip())
             else None
         )
-        self.otpaptm_accounts = read_otpaptm_accounts(cfg)
-        self.otpaptm_mb: OtpAptmMailbox | None = (
-            OtpAptmMailbox(
-                api_key=cfg.otpaptm_api_key,
-                base=cfg.otpaptm_api_base,
-                accounts=self.otpaptm_accounts,
-                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
-                timeout=cfg.mail_timeout_seconds,
-            )
-            if (self.otpaptm_accounts or self.otp_mode == "otpaptm" or (cfg.otpaptm_api_key or "").strip())
-            else None
-        )
         self.otpcodesms_accounts = read_otpcodesms_accounts(cfg)
         self.otpcodesms_mb: OtpCodeSmsMailbox | None = (
             OtpCodeSmsMailbox(
@@ -174,10 +141,8 @@ class Runner:
         )
         self.mailbox = RoutedMailbox(
             self.direct_mb,
-            otpgmail=self.otpgmail_mb,
             gmail94=self.gmail94_mb,
             shopmailmmo=self.shopmailmmo_mb,
-            otpaptm=self.otpaptm_mb,
             otpcodesms=self.otpcodesms_mb,
             mode=self.otp_mode,
             mail_domain=cfg.mail_domain,
@@ -187,8 +152,6 @@ class Runner:
         self.mailbox_lock = threading.Lock()
         self.writer = SheetWriter(cfg, log)
         self.proxies = cfg.proxies()
-        self._webshare_countries = parse_countries(cfg.webshare_countries)
-        self._has_dynamic_proxies = any(is_dynamic_proxy(p) for p in self.proxies)
         self.proxy_lock = threading.Lock()
         self._proxy_cursor = 0
         self.wg_pool: WireGuardPool | None = None
@@ -221,21 +184,6 @@ class Runner:
                 max_tunnels=min(max(1, min(int(cfg.workers or MAX_WORKERS), MAX_WORKERS)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
                 lease_client=lease_client,
                 on_ban=self._on_wg_banned,
-            )
-        self.vpn: OpenVPNManager | None = None
-        self._vpn_uses = 0
-        if cfg.vpn_enabled and self.wg_pool is None:
-            self.vpn = OpenVPNManager(
-                ovpn_source=cfg.abs(cfg.vpn_dir),
-                username=cfg.vpn_user,
-                password=cfg.vpn_pass,
-                openvpn_exe=cfg.openvpn_exe,
-                timeout=cfg.vpn_timeout_seconds,
-                verify_ip=True,
-                shuffle=cfg.vpn_shuffle,
-                selected_files=cfg.vpn_selected_files,
-                log=self.log,
-                stop_event=self.force_stop_event,
             )
         self.done = 0
         self.ok = 0
@@ -313,23 +261,12 @@ class Runner:
                 self.wg_pool.close_all()
             except Exception:
                 pass
-        if self.vpn is not None:
-            try:
-                self.vpn.disconnect()
-            except Exception:
-                pass
 
     def cleanup(self) -> None:
         if self.wg_pool is not None:
             try:
                 self.wg_pool.close_all()
                 self.log("WG: đã đóng tất cả tunnel wireproxy (IP máy giữ nguyên).")
-            except Exception:
-                pass
-        if self.vpn is not None:
-            try:
-                self.vpn.disconnect()
-                self.log("VPN: đã ngắt kết nối.")
             except Exception:
                 pass
 
@@ -340,7 +277,7 @@ class Runner:
         with self.proxy_lock:
             raw = self.proxies[self._proxy_cursor % len(self.proxies)]
             self._proxy_cursor += 1
-        return expand_proxy_template(raw, self._webshare_countries)
+        return raw
 
     def _log_job(self, job: Job, message: str) -> None:
         self.log(f"[{job.index}/{job.total}] {job.email} :: {message}")
@@ -353,31 +290,27 @@ class Runner:
             self.log(f"WG: đã tự bỏ tích {conf_name} khỏi config.json ({reason} / 0 OK) để lần sau không chọn lại")
 
     def _archive_spent_rental(self, email: str, reason: str) -> None:
-        """Tu dong day mail thue (OtpCodeSMS / OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail) da het han sang file *_expired.txt."""
+        """Tu dong day mail thue (OtpCodeSMS / ShopMailMMO / Gmail94) da het han sang file *_expired.txt."""
         low = (email or "").strip().lower()
         try:
             if low in self.otpcodesms_accounts:
                 archive_dead_otpcodesms(self.cfg, low, reason)
-            elif low in self.otpaptm_accounts:
-                archive_dead_otpaptm(self.cfg, low, reason)
             elif low in self.shopmailmmo_accounts:
                 archive_dead_shopmailmmo(self.cfg, low, reason)
             elif low in self.gmail94_accounts:
                 archive_dead_gmail94(self.cfg, low, reason)
-            elif low in self.otpgmail_accounts:
-                archive_dead_otpgmail(self.cfg, low, reason)
         except Exception:
             pass
 
     def _active_refill_provider(self) -> str:
-        """Tra ve nguon tu thue bu dang bat ('otpcodesms' | 'otpaptm' | 'shopmailmmo' | 'gmail94' | 'otpgmail' | '')."""
+        """Tra ve nguon tu thue bu dang bat ('otpcodesms' | 'shopmailmmo' | 'gmail94' | '')."""
         return active_refill_provider(self)
 
     def _can_auto_refill_otpgmail(self) -> bool:
         return bool(self._active_refill_provider())
 
     def _try_auto_refill_otpgmail(self, need_count: int = 0, exact_count: bool = False) -> list[str]:
-        """Thue bu mail OtpCodeSMS / OtpAPTM / ShopMailMMO / Gmail94 / OtpGmail qua refill_providers."""
+        """Thue bu mail OtpCodeSMS / ShopMailMMO / Gmail94 qua refill_providers."""
         return try_refill_provider(self, need_count=need_count, exact_count=exact_count)
 
     @staticmethod
@@ -388,9 +321,6 @@ class Runner:
                 return f"{ovpn_name} ({vpn_ip})"
             return vpn_ip or ovpn_name
         if proxy_raw:
-            ws_lbl = format_webshare_label(proxy_raw)
-            if ws_lbl:
-                return ws_lbl
             px = parse_proxy(proxy_raw)
             if px is not None:
                 return px.server.split("://", 1)[-1]
@@ -468,18 +398,6 @@ class Runner:
                     "Hãy nhập CodeSMS Key rồi bấm 'Thuê CodeSMS'."
                 )
                 return {"ok": 0, "fail": 0, "total": 0}
-        if "otpaptm" in needed_modes:
-            has_oa_key = bool((cfg.otpaptm_api_key or "").strip())
-            missing_oa = [
-                m for m in pool
-                if self._email_otp_mode(m) == "otpaptm" and (m not in self.otpaptm_accounts or not has_oa_key)
-            ]
-            if missing_oa:
-                self.log(
-                    f"! Có {len(missing_oa)} mail chế độ OtpAPTM nhưng thiếu API Key hoặc rental_id ({missing_oa[0]}). "
-                    "Hãy nhập OtpAPTM Key rồi bấm 'Thuê iCloud'."
-                )
-                return {"ok": 0, "fail": 0, "total": 0}
         if "shopmailmmo" in needed_modes:
             has_smm_key = bool((cfg.shopmailmmo_api_key or "").strip())
             missing_smm = [
@@ -504,36 +422,6 @@ class Runner:
                     "Hãy nhập Gmail94 Key rồi bấm 'Thuê Gmail94'."
                 )
                 return {"ok": 0, "fail": 0, "total": 0}
-        if "otpgmail" in needed_modes:
-            has_og_key = bool((cfg.otpgmail_api_key or "").strip())
-
-            def _og_ready(addr: str) -> bool:
-                acc = self.otpgmail_accounts.get(addr)
-                if acc is None:
-                    return False
-                return (has_og_key and (acc.can_poll_order() or acc.can_poll_api())) or acc.can_poll_proxy()
-
-            missing_og = [m for m in pool if self._email_otp_mode(m) == "otpgmail" and not _og_ready(m)]
-            if missing_og and has_og_key and self.otpgmail_mb is not None:
-                try:
-                    synced = self.otpgmail_mb.sync_active_batches()
-                    if synced:
-                        append_otpgmail_accounts(cfg.abs(cfg.otpgmail_gmail_file), synced)
-                        self.otpgmail_accounts = read_otpgmail_accounts(cfg)
-                        self.otpgmail_mb.add_accounts(list(self.otpgmail_accounts.values()))
-                        missing_og = [m for m in pool if self._email_otp_mode(m) == "otpgmail" and not _og_ready(m)]
-                except OtpGmailFatalError as exc:
-                    self.log(f"! LỖI OTPGMAIL API: {exc}")
-                    return {"ok": 0, "fail": 0, "total": 0}
-                except Exception as exc:
-                    self.log(f"! Không tự đồng bộ được lô OtpGmail: {exc}")
-            if missing_og:
-                self.log(
-                    f"! Có {len(missing_og)} mail chế độ OtpGmail nhưng thiếu API Key hoặc orderId/batch_id/proxyUrl ({missing_og[0]}). "
-                    "Hãy nhập OtpGmail API Key rồi bấm 'Thuê mail' hoặc 'Tải lô'."
-                )
-                return {"ok": 0, "fail": 0, "total": 0}
-
         capped_workers = max(1, min(int(cfg.workers or 1), MAX_WORKERS))
         if loop_mode and self._can_auto_refill_otpgmail():
             workers = max(1, min(capped_workers, total))
@@ -569,46 +457,21 @@ class Runner:
                 f"Chế độ ProtonVPN WireGuard (wireproxy): {len(self.wg_pool.files)} file .conf — "
                 f"{wg_cap_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'}{hub_vpn_txt})"
             )
-        if self.vpn is not None:
-            try:
-                self.vpn.validate()
-            except VPNError as exc:
-                self.log(f"! VPN: {exc}")
-                return {"ok": 0, "fail": 0, "total": total}
-            rotate_every = max(1, int(cfg.vpn_rotate_every))
-            batch_size = max(workers, rotate_every)
-            self.log(
-                f"Chế độ ProtonVPN: {len(self.vpn.files)} file .ovpn — {workers} luồng dùng chung 1 IP/đợt "
-                f"(đổi IP mỗi {batch_size} tài khoản, ngẫu nhiên={'bật' if cfg.vpn_shuffle else 'tắt'})"
-            )
-        elif self.wg_pool is None and self.proxies:
-            if self._has_dynamic_proxies:
-                cc_txt = "/".join(c.upper() for c in self._webshare_countries)
-                self.log(
-                    f"Chế độ Proxy xoay phiên động (Webshare/Residential): {workers} luồng "
-                    f"(mỗi lượt 1 IP riêng qua {cc_txt})"
-                )
-            else:
-                self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
+        if self.wg_pool is None and self.proxies:
+            self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
         n_direct = sum(1 for m in pool if self._email_otp_mode(m) == "direct")
         n_cs = sum(1 for m in pool if self._email_otp_mode(m) == "otpcodesms")
-        n_oa = sum(1 for m in pool if self._email_otp_mode(m) == "otpaptm")
         n_smm = sum(1 for m in pool if self._email_otp_mode(m) == "shopmailmmo")
         n_g94 = sum(1 for m in pool if self._email_otp_mode(m) == "gmail94")
-        n_og = sum(1 for m in pool if self._email_otp_mode(m) == "otpgmail")
         parts: list[str] = []
         if n_direct:
             parts.append(f"{n_direct} mail thật -> {cfg.mail_admin}")
         if n_cs:
             parts.append(f"{n_cs} OtpCodeSMS -> API")
-        if n_oa:
-            parts.append(f"{n_oa} OtpAPTM iCloud -> API v1")
         if n_smm:
             parts.append(f"{n_smm} ShopMailMMO -> API v2")
         if n_g94:
             parts.append(f"{n_g94} Gmail94 -> API")
-        if n_og:
-            parts.append(f"{n_og} OtpGmail -> API")
         self.log(f"Nguồn đọc OTP ({self.otp_mode}): " + " | ".join(parts))
         order_txt = "chọn ngẫu nhiên" if gmail_shuffle else "lần lượt"
         if loop_mode:
@@ -623,12 +486,6 @@ class Runner:
                     f"Tự thuê bù OtpCodeSMS: BẬT ({(cfg.otpcodesms_version or 'v1').upper()}/{cfg.otpcodesms_service}, "
                     f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
                 )
-            elif refill_prov == "otpaptm":
-                cap_txt = str(int(cfg.otpaptm_refill_max)) if int(cfg.otpaptm_refill_max or 0) > 0 else "không giới hạn"
-                self.log(
-                    f"Tự thuê bù OtpAPTM: BẬT (@icloud.com, "
-                    f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
-                )
             elif refill_prov == "shopmailmmo":
                 cap_txt = str(int(cfg.shopmailmmo_refill_max)) if int(cfg.shopmailmmo_refill_max or 0) > 0 else "không giới hạn"
                 self.log(
@@ -641,13 +498,6 @@ class Runner:
                     f"Tự thuê bù Gmail94: BẬT ({cfg.gmail94_service or 'museai'}, "
                     f"duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
                 )
-            elif refill_prov == "otpgmail":
-                cap_txt = str(int(cfg.otpgmail_refill_max)) if int(cfg.otpgmail_refill_max or 0) > 0 else "không giới hạn"
-                wh_val = int(cfg.otpgmail_warehouse if cfg.otpgmail_warehouse is not None else 99)
-                self.log(
-                    f"Tự thuê bù OtpGmail: BẬT (mta, {cfg.otpgmail_domain or 'gmail.com'}, "
-                    f"kho {'tự chọn 99' if wh_val == 99 else wh_val}, duy trì {tgt_live}/{workers} mail Tầng 1, chừa {reserve_cnt} luồng thăm dò mail cũ, trần {cap_txt} mail)"
-                )
         else:
             self.log(f"Bắt đầu: {total} tài khoản ({order_txt}), {workers} luồng")
         if workers > 1:
@@ -655,12 +505,7 @@ class Runner:
 
         try:
             if loop_mode:
-                if self.vpn is not None:
-                    self._run_loop_vpn(pool, total, workers)
-                else:
-                    self._run_loop_proxy(pool, total, workers)
-            elif self.vpn is not None and workers > 1:
-                self._run_vpn_batches(pool, total, workers)
+                self._run_loop_proxy(pool, total, workers)
             else:
                 self._run_standard(pool, total, workers)
         finally:
@@ -676,18 +521,17 @@ class Runner:
         def worker(wid: int) -> None:
             init_proxy = (
                 "http://per-context"
-                if (self.wg_pool is not None or (self.vpn is None and (len(self.proxies) > 1 or self._has_dynamic_proxies)))
-                else ("" if self.vpn is not None else self._pick_proxy())
+                if (self.wg_pool is not None or len(self.proxies) > 1)
+                else self._pick_proxy()
             )
             session = BrowserSession(cfg.headless, init_proxy, lambda m: self.log(f"[W{wid}] {m}"))
             self._register_session(session)
-            if self.vpn is None:
-                try:
-                    session.start()
-                except Exception as exc:
-                    self._unregister_session(session)
-                    self.log(f"[W{wid}] ! {exc}")
-                    return
+            try:
+                session.start()
+            except Exception as exc:
+                self._unregister_session(session)
+                self.log(f"[W{wid}] ! {exc}")
+                return
             try:
                 jobs_since_restart = 0
                 while not self.stop.is_set():
@@ -695,20 +539,19 @@ class Runner:
                         if not queue:
                             return
                         index, email = queue.pop(0)
-                    if self.vpn is None:
-                        if jobs_since_restart >= 25 or not session.is_healthy():
-                            if jobs_since_restart >= 25:
-                                self.log(f"[W{wid}] Làm mới tiến trình Chrome định kỳ (sau 25 lượt) để giải phóng RAM")
-                            else:
-                                self.log(f"[W{wid}] Chrome mất kết nối -> tự khởi động lại")
-                            session.close()
-                            try:
-                                session.start()
-                                jobs_since_restart = 0
-                            except Exception as exc:
-                                self.log(f"[W{wid}] ! không khởi động lại được Chrome: {exc}")
-                                time.sleep(5.0)
-                                continue
+                    if jobs_since_restart >= 25 or not session.is_healthy():
+                        if jobs_since_restart >= 25:
+                            self.log(f"[W{wid}] Làm mới tiến trình Chrome định kỳ (sau 25 lượt) để giải phóng RAM")
+                        else:
+                            self.log(f"[W{wid}] Chrome mất kết nối -> tự khởi động lại")
+                        session.close()
+                        try:
+                            session.start()
+                            jobs_since_restart = 0
+                        except Exception as exc:
+                            self.log(f"[W{wid}] ! không khởi động lại được Chrome: {exc}")
+                            time.sleep(5.0)
+                            continue
                     job = Job(index, total, email)
                     self._process(job, wid, session)
                     jobs_since_restart += 1
@@ -724,79 +567,6 @@ class Runner:
         for thread in threads:
             while thread.is_alive():
                 thread.join(timeout=1.0)
-
-    def _run_vpn_batches(self, pending: list[str], total: int, workers: int) -> None:
-        """Tat ca luong dung chung 1 IP ProtonVPN theo tung dot; xong dot moi ngat va doi IP moi."""
-        assert self.vpn is not None
-        cfg = self.cfg
-        batch_size = max(workers, max(1, int(cfg.vpn_rotate_every)))
-        backlog: list[Job] = [Job(idx, total, email, attempt=1) for idx, email in enumerate(pending, start=1)]
-        wave = 0
-
-        while backlog and not self.stop.is_set():
-            wave += 1
-            batch = backlog[:batch_size]
-            backlog = backlog[batch_size:]
-
-            try:
-                ovpn_name, vpn_ip = self.vpn.rotate()
-            except VPNAuthError as exc:
-                self.log(f"! LỖI VPN AUTH: {exc}")
-                self.stop.set()
-                for job in batch + backlog:
-                    self.writer.append(job.email, "", f"Lỗi: {exc}", job.email)
-                    with self._counter_lock:
-                        self.fail += 1
-                return
-            except VPNError as exc:
-                self.log(f"! LỖI VPN đợt {wave}: {exc}")
-                for job in batch:
-                    self.writer.append(job.email, "", f"Lỗi: {exc}", job.email)
-                    with self._counter_lock:
-                        self.fail += 1
-                continue
-
-            self.mailbox.reset_session()
-            wave_workers = min(workers, len(batch))
-            self.log(f"--- Đợt VPN #{wave}: {ovpn_name} ({vpn_ip or 'connected'}) | {len(batch)} acc / {wave_workers} luồng ---")
-
-            wave_queue = list(batch)
-            wave_lock = threading.Lock()
-            retries_next_wave: list[Job] = []
-            retry_lock = threading.Lock()
-
-            def _batch_worker(wid: int) -> None:
-                session = BrowserSession(cfg.headless, "", lambda m: self.log(f"[W{wid}] {m}"))
-                self._register_session(session)
-                try:
-                    session.start()
-                except Exception as exc:
-                    self._unregister_session(session)
-                    self.log(f"[W{wid}] ! {exc}")
-                    return
-                try:
-                    while not self.stop.is_set():
-                        with wave_lock:
-                            if not wave_queue:
-                                return
-                            job = wave_queue.pop(0)
-                        status_tag, retry_job, _msg = self._process_single_attempt_shared_vpn(job, wid, session, ovpn_name, vpn_ip)
-                        if status_tag == "retry" and retry_job is not None:
-                            with retry_lock:
-                                retries_next_wave.append(retry_job)
-                finally:
-                    self._unregister_session(session)
-                    session.close()
-
-            threads = [threading.Thread(target=_batch_worker, args=(i + 1,), daemon=True) for i in range(wave_workers)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                while thread.is_alive():
-                    thread.join(timeout=1.0)
-
-            if retries_next_wave and not self.stop.is_set():
-                backlog = retries_next_wave + backlog
 
     def _run_loop_proxy(self, pool: list[str], target_ok: int, workers: int) -> None:
         """Lap vong pool Gmail theo chu ky 4/5 acc/dot -> ngu 6h -> tu dong day (uy quyen cho GmailPoolScheduler)."""
@@ -838,7 +608,7 @@ class Runner:
         def worker(wid: int) -> None:
             init_proxy = (
                 "http://per-context"
-                if (self.wg_pool is not None or len(self.proxies) > 1 or self._has_dynamic_proxies)
+                if (self.wg_pool is not None or len(self.proxies) > 1)
                 else self._pick_proxy()
             )
             session = BrowserSession(cfg.headless, init_proxy, lambda m: self.log(f"[W{wid}] {m}"))
@@ -912,152 +682,6 @@ class Runner:
         if not scheduler.active_pool and self.ok < target_ok and not self.stop.is_set():
             self.log("! Lặp vòng: không còn Gmail khả dụng trong danh sách, dừng sớm.")
 
-    def _run_loop_vpn(self, pool: list[str], target_ok: int, workers: int) -> None:
-        """Lap vong pool Gmail theo tung dot ProtonVPN (moi dot dung 1 IP chung, xong dot doi IP moi)."""
-        assert self.vpn is not None
-        cfg = self.cfg
-        cooldown = max(0.0, float(cfg.loop_cooldown_seconds))
-        batch_cap = max(workers, max(1, int(cfg.vpn_rotate_every)))
-        active_pool = list(pool)
-        ready_at: dict[str, float] = {m: 0.0 for m in active_pool}
-        consec_fails: dict[str, int] = {m: 0 for m in active_pool}
-        retry_attempts: dict[str, int] = {}
-        job_seq = 0
-        wave = 0
-        max_waves = max(50, target_ok * 10) if cfg.otpgmail_auto_refill else max(10, target_ok * 3)
-
-        while self.ok < target_ok and not self.stop.is_set() and wave < max_waves:
-            if not active_pool:
-                if self._can_auto_refill_otpgmail():
-                    new_mails = self._try_auto_refill_otpgmail()
-                    if new_mails:
-                        for addr in new_mails:
-                            if addr not in active_pool:
-                                active_pool.append(addr)
-                            ready_at[addr] = 0.0
-                            consec_fails[addr] = 0
-                    elif self._can_auto_refill_otpgmail():
-                        time.sleep(2.0)
-                        continue
-                    else:
-                        break
-                else:
-                    break
-            wave += 1
-            remaining = target_ok - self.ok
-            need = min(len(active_pool), batch_cap, remaining)
-
-            # Chon `need` gmail khac nhau (ngau nhien trong cac mail da ranh neu bat gmail_shuffle)
-            if bool(getattr(cfg, "gmail_shuffle", True)):
-                now_wave = time.time()
-                ready_now = [m for m in active_pool if ready_at.get(m, 0.0) <= now_wave]
-                if len(ready_now) >= need:
-                    chosen = random.sample(ready_now, need)
-                else:
-                    rest = [m for m in active_pool if m not in ready_now]
-                    rest.sort(key=lambda m: (ready_at.get(m, 0.0), random.random()))
-                    random.shuffle(ready_now)
-                    chosen = (ready_now + rest)[:need]
-            else:
-                ordered = sorted(active_pool, key=lambda m: (ready_at.get(m, 0.0), active_pool.index(m)))
-                chosen = ordered[:need]
-            # Doi cooldown cho cac gmail trong dot nay (chia nhip 0.5s de dung duoc ngay khi bam DUNG)
-            max_wait = max((ready_at.get(m, 0.0) - time.time()) for m in chosen)
-            if max_wait > 1.5:
-                self.log(f"Lặp vòng: đợi {int(max_wait)}s giãn cách OTP trước đợt VPN #{wave}...")
-            while not self.stop.is_set():
-                left = max((ready_at.get(m, 0.0) - time.time()) for m in chosen)
-                if left <= 0:
-                    break
-                time.sleep(min(0.5, left))
-            if self.stop.is_set():
-                break
-
-            try:
-                ovpn_name, vpn_ip = self.vpn.rotate()
-            except VPNAuthError as exc:
-                self.log(f"! LỖI VPN AUTH: {exc}")
-                self.stop.set()
-                return
-            except VPNError as exc:
-                self.log(f"! LỖI VPN đợt {wave}: {exc}")
-                time.sleep(2.0)
-                continue
-
-            self.mailbox.reset_session()
-
-            batch: list[Job] = []
-            for email in chosen:
-                active_pool.remove(email)
-                active_pool.append(email)
-                att = retry_attempts.pop(email, 1)
-                job_seq += 1
-                batch.append(Job(job_seq, target_ok, email, attempt=att))
-
-            wave_workers = min(workers, len(batch))
-            self.log(
-                f"--- Đợt Lặp VPN #{wave}: {ovpn_name} ({vpn_ip or 'connected'}) | "
-                f"{len(batch)} acc / {wave_workers} luồng (đã đạt {self.ok}/{target_ok}) ---"
-            )
-
-            wave_queue = list(batch)
-            wave_lock = threading.Lock()
-            wave_results: list[tuple[str, str, Job | None, str]] = []
-            res_lock = threading.Lock()
-
-            def _batch_worker(wid: int) -> None:
-                session = BrowserSession(cfg.headless, "", lambda m: self.log(f"[W{wid}] {m}"))
-                self._register_session(session)
-                try:
-                    session.start()
-                except Exception as exc:
-                    self._unregister_session(session)
-                    self.log(f"[W{wid}] ! {exc}")
-                    return
-                try:
-                    while not self.stop.is_set():
-                        with wave_lock:
-                            if not wave_queue:
-                                return
-                            job = wave_queue.pop(0)
-                        st, retry_job, last_msg = self._process_single_attempt_shared_vpn(job, wid, session, ovpn_name, vpn_ip)
-                        with res_lock:
-                            wave_results.append((job.email, st, retry_job, last_msg))
-                finally:
-                    self._unregister_session(session)
-                    session.close()
-
-            threads = [threading.Thread(target=_batch_worker, args=(i + 1,), daemon=True) for i in range(wave_workers)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                while thread.is_alive():
-                    thread.join(timeout=1.0)
-
-            now_done = time.time()
-            for email, st, retry_job, last_msg in wave_results:
-                if st == "stopped":
-                    continue
-                if st == "ok":
-                    consec_fails[email] = 0
-                    ready_at[email] = now_done + cooldown
-                elif st == "retry" and retry_job is not None:
-                    retry_attempts[email] = retry_job.attempt
-                    ready_at[email] = now_done + min(cooldown, 10.0)
-                else:
-                    consec_fails[email] = consec_fails.get(email, 0) + 1
-                    if self._is_non_reusable(last_msg) or consec_fails[email] >= 5:
-                        if email in active_pool:
-                            active_pool.remove(email)
-                        self.log(f"! Lặp vòng: loại {email} khỏi lượt này ({last_msg or 'lỗi liên tiếp'})")
-                    elif self._is_rate_limited(last_msg):
-                        ready_at[email] = now_done + max(cooldown * 6, 300.0)
-                    else:
-                        ready_at[email] = now_done + min(max(cooldown, 15.0) * min(consec_fails[email], 4), 300.0)
-
-        if not active_pool and self.ok < target_ok and not self.stop.is_set():
-            self.log("! Lặp vòng: không còn Gmail khả dụng trong danh sách, dừng sớm.")
-
     def _try_rescue_gmail(self, job: Job, context, exc: RescuableGateError) -> bool:
         """Khi dinh age_gate / waitlist: mo Accounts Center go Gmail ra khoi acc Meta loi (checkpoint khong vao duoc Accounts Center)."""
         if context is None or self.force_stop_event.is_set():
@@ -1098,156 +722,6 @@ class Runner:
             short = str(r_exc).splitlines()[0][:120] if str(r_exc) else r_exc.__class__.__name__
             self._log_job(job, f"không gỡ tự động được ({short})")
             return False
-
-    def _process_single_attempt_shared_vpn(
-        self,
-        job: Job,
-        wid: int,
-        session: BrowserSession,
-        ovpn_name: str,
-        vpn_ip: str,
-    ) -> tuple[str, Job | None, str]:
-        """Chay 1 luot tren IP VPN dung chung cua dot. Tra ve ('ok'|'retry'|'fail', retry_job, last_message)."""
-        cfg = self.cfg
-        alias = random_alias(cfg.mail_domain)
-        context = None
-        last_message = ""
-        try:
-            context = session.new_context("", block_media=bool(cfg.block_media))
-            job_otp_mode = self._email_otp_mode(job.email)
-            otp_tag = {
-                "direct": "aptm",
-                "otpcodesms": "OtpCodeSMS API",
-                "otpaptm": "OtpAPTM iCloud",
-                "shopmailmmo": "ShopMailMMO API",
-                "gmail94": "Gmail94 API",
-                "otpgmail": "OtpGmail API",
-            }.get(job_otp_mode, job_otp_mode)
-            self._log_job(
-                job,
-                f"bắt đầu lần {job.attempt}/3 (alias {alias}, OTP: {otp_tag}, VPN {ovpn_name} ({vpn_ip or 'connected'}))",
-            )
-
-            def _resolve_ref() -> str:
-                if cfg.auto_invite:
-                    picked = self.writer.last_invite_code()
-                    if picked:
-                        self._log_job(job, f"Auto Mời -> lấy mã từ dòng trên: {picked}")
-                        return picked
-                return (cfg.referral_code or "").strip().upper()
-
-            result = muse_signup(
-                context,
-                cfg,
-                self.mailbox,
-                self.mailbox_lock,
-                job.email,
-                lambda m: self._log_job(job, m),
-                otp_mode=job_otp_mode,
-                referral_resolver=_resolve_ref,
-                proxy_url="",
-                stop_event=self.force_stop_event,
-            )
-            pre_cookies = snapshot_context_cookies(context) if (cfg.export_noise or cfg.hub_auto_import) else []
-            self._log_job(job, f"mã mời {result['invite']} -> chuyển sang Meta")
-            try:
-                final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, lambda m: self._log_job(job, m)) or alias
-            except Exception as swap_exc:
-                if self.force_stop_event.is_set():
-                    raise
-                self._log_job(job, f"! đổi email Meta lỗi lần 1 ({str(swap_exc)[:100]}) -> thử lại trong cùng phiên")
-                final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, lambda m: self._log_job(job, m)) or alias
-            hub_status = ""
-            rec = None
-            if cfg.export_noise or cfg.hub_auto_import:
-                rec = export_from_context(
-                    context,
-                    json_path=cfg.abs(cfg.noise_accounts_json),
-                    txt_path=cfg.abs(cfg.noise_cookies_txt),
-                    label=final_alias,
-                    invite=result["invite"],
-                    gmail=job.email,
-                    proxy_raw="",
-                    warmup_vm=bool(cfg.noise_warmup_vm or cfg.hub_auto_import),
-                    fallback_cookies=pre_cookies,
-                    log=lambda m: self._log_job(job, m),
-                    async_warmup=(not bool(cfg.hub_auto_import)),
-                    ensure_vml=bool(cfg.hub_auto_import),
-                )
-            if cfg.hub_auto_import and rec is not None:
-                hub_ok, hub_info = import_account_to_hub(
-                    rec,
-                    hub_url=cfg.hub_url,
-                    api_key=cfg.hub_api_key,
-                    enabled=True,
-                    log=lambda m: self._log_job(job, m),
-                )
-                hub_status = "Đã import cookie" if hub_ok else f"Lỗi Hub: {hub_info[:50]}"
-            status = "Thành công" if result.get("redeemed") else "Thành công (chưa quy đổi mã)"
-            ip_label = self._format_ip_label(ovpn_name=ovpn_name, vpn_ip=vpn_ip)
-            self.writer.append(final_alias, result["invite"], status, job.email, ip=ip_label, hub_status=hub_status)
-            append_created(cfg, job.email, final_alias, result["invite"])
-            remove_used(cfg, job.email)
-            remove_redeemed(cfg, job.email)
-            with self._counter_lock:
-                self.ok += 1
-                self._ok_timestamps.append(time.monotonic())
-                low_m = job.email.lower()
-                self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
-                self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1
-                self._gmail_last_ok[low_m] = time.strftime("%d/%m %H:%M")
-            self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
-            return ("ok", None, "")
-        except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError) as exc:
-            last_message = str(exc)
-            self._log_job(job, f"LỖI API MAIL: {last_message}")
-            self.stop.set()
-        except Exception as exc:
-            if self.force_stop_event.is_set():
-                self._log_job(job, "đã dừng ngay theo yêu cầu")
-                return ("stopped", None, "Đã dừng ngay")
-            message = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
-            last_message = message
-            self._log_job(job, f"LỖI (lần {job.attempt}/3): {message}")
-            rescued = False
-            if isinstance(exc, RescuableGateError):
-                rescued = self._try_rescue_gmail(job, context, exc)
-                if rescued:
-                    last_message = f"Đã gỡ Gmail khỏi acc lỗi ({exc.gate}) - có thể chạy lại"
-            if (not rescued) and cfg.screenshots_on_error and context is not None:
-                for index, tab in enumerate(list(context.pages), start=1):
-                    shot = save_shot(tab, cfg, f"{job.email}_a{job.attempt}_p{index}")
-                    if shot:
-                        self._log_job(job, f"ảnh lỗi: {shot}")
-            if job.attempt < 3 and (rescued or self._retryable(message)) and not self.stop.is_set():
-                self._log_job(job, "chuyển sang đợt VPN tiếp theo (IP khác) để thử lại")
-                return ("retry", Job(job.index, job.total, job.email, attempt=job.attempt + 1), last_message)
-        finally:
-            if context is not None:
-                try:
-                    context.close()
-                except Exception:
-                    pass
-
-        self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
-        if job.email.lower() in self.otpcodesms_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_otpcodesms(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail OtpCodeSMS hết hạn/hủy khỏi pool -> otpcodesms_expired.txt")
-        elif job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_otpaptm(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail OtpAPTM hết hạn/hủy khỏi pool -> otpaptm_expired.txt")
-        elif job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_shopmailmmo(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail ShopMailMMO hết hạn/hủy khỏi pool -> shopmailmmo_expired.txt")
-        elif job.email.lower() in self.gmail94_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_gmail94(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail Gmail94 hết hạn/hủy khỏi pool -> gmail94_expired.txt")
-        elif job.email.lower() in self.otpgmail_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_otpgmail(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail OtpGmail hết hạn/khóa khỏi pool -> otpgmail_expired.txt")
-        with self._counter_lock:
-            self.fail += 1
-        return ("fail", None, last_message)
 
     RETRYABLE = (
         "do tuoi",
@@ -1367,21 +841,6 @@ class Runner:
             return False
         return any(key in text for key in (k.lower() for k in self.RETRYABLE))
 
-    def _ensure_vpn(self, session: BrowserSession, force_rotate: bool) -> tuple[str, str]:
-        assert self.vpn is not None
-        rotate_every = max(1, int(self.cfg.vpn_rotate_every))
-        need_rotate = force_rotate or (not self.vpn.is_alive()) or (self._vpn_uses >= rotate_every)
-        if need_rotate:
-            session.close()
-            ovpn_name, ip = self.vpn.rotate()
-            self._vpn_uses = 0
-            self.mailbox.reset_session()
-            session.start()
-            return ovpn_name, ip
-        if not session.is_running:
-            session.start()
-        return os.path.basename(self.vpn.current_file), self.vpn.current_ip
-
     def _process(self, job: Job, wid: int, session: BrowserSession) -> tuple[bool, str]:
         cfg = self.cfg
         last_message = ""
@@ -1408,10 +867,6 @@ class Runner:
                     vpn_ip = wg_tunnel.exit_ip
                     context = session.new_context(active_proxy, block_media=bool(cfg.block_media))
                     net_label = f"WG {ovpn_name} ({vpn_ip})"
-                elif self.vpn is not None:
-                    ovpn_name, vpn_ip = self._ensure_vpn(session, force_rotate=(attempt > 1))
-                    context = session.new_context("", block_media=bool(cfg.block_media))
-                    net_label = f"VPN {ovpn_name} ({vpn_ip or 'connected'})"
                 else:
                     session.ensure_started()
                     active_proxy = self._pick_proxy()
@@ -1422,9 +877,7 @@ class Runner:
                 otp_tag = {
                     "direct": "aptm",
                     "otpcodesms": "OtpCodeSMS API",
-                    "otpaptm": "OtpAPTM iCloud",
                     "shopmailmmo": "ShopMailMMO API",
-                    "otpgmail": "OtpGmail API",
                     "gmail94": "Gmail94 API",
                 }.get(job_otp_mode, job_otp_mode)
                 self._log_job(job, f"bắt đầu (alias {alias}, OTP: {otp_tag}, {net_label})")
@@ -1489,8 +942,6 @@ class Runner:
                 append_created(cfg, job.email, final_alias, result["invite"])
                 remove_used(cfg, job.email)
                 remove_redeemed(cfg, job.email)
-                if self.vpn is not None:
-                    self._vpn_uses += 1
                 with self._counter_lock:
                     self.ok += 1
                     self._ok_timestamps.append(time.monotonic())
@@ -1502,12 +953,7 @@ class Runner:
                 wg_succeeded = True
                 self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
                 return (True, "")
-            except VPNAuthError as exc:
-                last_message = str(exc)
-                self._log_job(job, f"LỖI VPN AUTH: {last_message}")
-                self.stop.set()
-                break
-            except (OtpGmailFatalError, Gmail94FatalError, ShopMailMMOFatalError, OtpAptmFatalError, OtpCodeSmsFatalError) as exc:
+            except (Gmail94FatalError, ShopMailMMOFatalError, OtpCodeSmsFatalError) as exc:
                 last_message = str(exc)
                 self._log_job(job, f"LỖI API MAIL: {last_message}")
                 self.stop.set()
@@ -1519,7 +965,7 @@ class Runner:
                 message = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
                 last_message = message
                 low_msg = message.lower()
-                is_net_err = isinstance(exc, (WGError, VPNError)) or any(
+                is_net_err = isinstance(exc, WGError) or any(
                     k in low_msg
                     for k in (
                         "err_timed_out",
@@ -1556,19 +1002,17 @@ class Runner:
                             self._log_job(job, f"ảnh lỗi: {shot}")
                 can_rotate_ip = (
                     (self.wg_pool is not None and len(self.wg_pool.files) > 1)
-                    or (self.vpn is not None)
                     or (len(self.proxies) > 1)
-                    or self._has_dynamic_proxies
                 )
                 is_checkpoint = isinstance(exc, RescuableGateError) and exc.gate == "checkpoint"
-                should_retry = rescued or isinstance(exc, (VPNError, WGError)) or (
+                should_retry = rescued or isinstance(exc, WGError) or (
                     self._retryable(message) and (can_rotate_ip or not is_checkpoint)
                 )
                 if attempt < 3 and should_retry and not self.stop.is_set():
                     retry_label = (
                         "file .conf WG khác"
                         if self.wg_pool is not None
-                        else ("file .ovpn khác" if self.vpn is not None else ("proxy khác" if self.proxies else "lượt mới"))
+                        else ("proxy khác" if self.proxies else "lượt mới")
                     )
                     self._log_job(job, f"thử lại với {retry_label}")
                 else:
@@ -1587,25 +1031,16 @@ class Runner:
                         age_gate=wg_age_gate,
                         succeeded=wg_succeeded,
                     )
-        # het luot -> ghi loi va ep doi IP VPN cho tai khoan ke tiep (tranh ket mai 1 IP loi)
-        if self.vpn is not None:
-            self._vpn_uses = max(self._vpn_uses + 1, int(self.cfg.vpn_rotate_every))
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)
         if job.email.lower() in self.otpcodesms_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_otpcodesms(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail OtpCodeSMS hết hạn/hủy khỏi pool -> otpcodesms_expired.txt")
-        elif job.email.lower() in self.otpaptm_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_otpaptm(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail OtpAPTM hết hạn/hủy khỏi pool -> otpaptm_expired.txt")
         elif job.email.lower() in self.shopmailmmo_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_shopmailmmo(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail ShopMailMMO hết hạn/hủy khỏi pool -> shopmailmmo_expired.txt")
         elif job.email.lower() in self.gmail94_accounts and self._is_otpgmail_dead(last_message):
             if archive_dead_gmail94(self.cfg, job.email, last_message):
                 self._log_job(job, "đã loại mail Gmail94 hết hạn/hủy khỏi pool -> gmail94_expired.txt")
-        elif job.email.lower() in self.otpgmail_accounts and self._is_otpgmail_dead(last_message):
-            if archive_dead_otpgmail(self.cfg, job.email, last_message):
-                self._log_job(job, "đã loại mail OtpGmail hết hạn/khóa khỏi pool -> otpgmail_expired.txt")
         with self._counter_lock:
             self.fail += 1
         if self.stop.is_set():
