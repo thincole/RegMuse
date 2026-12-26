@@ -54,8 +54,10 @@ from otpcodesms import (
 from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
 from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
+from stats import compute_daily_stats, fmt_int_vn, fmt_vnd
 from vpn import OpenVPNManager, VPNError, find_openvpn, is_admin, list_ovpn_files, read_auth_file
 from vpn_lease import HubVpnLeaseClient, default_client_id
+import vpn_budget
 from webshare import WebshareClient, WebshareError, is_dynamic_proxy
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files, vpn_account_group
 
@@ -106,11 +108,26 @@ class App:
         style.configure("TLabel", font=("Segoe UI", 9))
         style.configure("Header.TLabel", font=("Segoe UI", 10, "bold"))
         style.configure("Go.TButton", font=("Segoe UI", 10, "bold"))
-        style.configure("TNotebook.Tab", padding=(12, 6))
+        style.configure("TNotebook.Tab", padding=(14, 6), font=("Segoe UI", 9, "bold"))
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=10)
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True)
+
+        tab_ctrl = ttk.Frame(self.notebook)
+        tab_settings = ttk.Frame(self.notebook)
+        tab_stats = ttk.Frame(self.notebook)
+        self.notebook.add(tab_ctrl, text="  Điều khiển  ")
+        self.notebook.add(tab_settings, text="  Cài Đặt  ")
+        self.notebook.add(tab_stats, text="  Thống kê  ")
+        self._tab_stats = tab_stats
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+        outer = ttk.Frame(tab_ctrl, padding=10)
         outer.pack(fill="both", expand=True)
+
+        settings_wrap = ttk.Frame(tab_settings, padding=12)
+        settings_wrap.pack(fill="both", expand=True)
 
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -118,8 +135,8 @@ class App:
         left = ttk.LabelFrame(top, text=" Tài khoản & Trình duyệt ", padding=10)
         left.pack(side="left", fill="both", expand=True)
 
-        right = ttk.LabelFrame(top, text=" Google Sheet & Hub Cookie ", padding=10)
-        right.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        right = ttk.LabelFrame(settings_wrap, text=" Google Sheet & Hub Cookie ", padding=12)
+        right.pack(fill="x")
 
         self.var_gmail = tk.StringVar()
         self.var_accounts = tk.StringVar(value="1")
@@ -219,11 +236,8 @@ class App:
         self.btn_hub_test.pack(side="right")
         right.columnconfigure(1, weight=1)
 
-        mid = ttk.Frame(outer)
-        mid.pack(fill="x", pady=(10, 0))
-
-        mail = ttk.LabelFrame(mid, text=" Mail OTP & Cách đọc Gmail ", padding=10)
-        mail.pack(side="left", fill="both", expand=True)
+        mail = ttk.LabelFrame(top, text=" Mail OTP & Cách đọc Gmail ", padding=10)
+        mail.pack(side="left", fill="both", expand=True, padx=(10, 0))
         self.var_otp_mode = tk.StringVar(value="auto")
         self.var_og_key = tk.StringVar()
         self.var_og_show = tk.BooleanVar(value=False)
@@ -278,13 +292,6 @@ class App:
         ).pack(side="left", padx=(0, 4))
         ttk.Radiobutton(
             mode_row,
-            text="OtpAPTM",
-            variable=self.var_otp_mode,
-            value="otpaptm",
-            command=self._on_otp_mode_change,
-        ).pack(side="left", padx=(0, 4))
-        ttk.Radiobutton(
-            mode_row,
             text="ShopMMO",
             variable=self.var_otp_mode,
             value="shopmailmmo",
@@ -312,18 +319,12 @@ class App:
             command=self._on_otp_mode_change,
         ).pack(side="left")
 
+        # An hien thi 3 dong OtpGmail theo yeu cau; giu widget an trong bo nho de tuong thich code cu
         og_row = ttk.Frame(mail)
-        og_row.grid(row=1, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(og_row, text="OtpGmail Key:").pack(side="left")
         self.ent_og_key = ttk.Entry(og_row, textvariable=self.var_og_key, width=14, show="*")
-        self.ent_og_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(og_row, text="Hiện", variable=self.var_og_show, command=self._toggle_otpgmail_key).pack(side="left", padx=(0, 4))
         self.btn_og_check = ttk.Button(og_row, text="Check dư / Kho", command=self._check_otpgmail_batches)
-        self.btn_og_check.pack(side="right")
 
         og_rent_row = ttk.Frame(mail)
-        og_rent_row.grid(row=2, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(og_rent_row, text="muse.ai:", foreground="#7c3aed").pack(side="left")
         self.cmb_og_domain = ttk.Combobox(
             og_rent_row,
             textvariable=self.var_og_domain,
@@ -331,9 +332,6 @@ class App:
             width=10,
             state="readonly",
         )
-        self.cmb_og_domain.pack(side="left", padx=(4, 6))
-        self.cmb_og_domain.bind("<<ComboboxSelected>>", lambda _e: self._refresh_og_warehouses())
-        ttk.Label(og_rent_row, text="Kho:").pack(side="left")
         self.cmb_og_warehouse = ttk.Combobox(
             og_rent_row,
             textvariable=self.var_og_warehouse,
@@ -346,25 +344,16 @@ class App:
             width=24,
             state="readonly",
         )
-        self.cmb_og_warehouse.pack(side="left", fill="x", expand=True, padx=(3, 6))
-        ttk.Label(og_rent_row, text="SL:").pack(side="left")
-        ttk.Entry(og_rent_row, textvariable=self.var_og_qty, width=3).pack(side="left", padx=(2, 6))
         self.btn_og_rent = ttk.Button(og_rent_row, text="Thuê mail", command=self._rent_otpgmail_orders)
-        self.btn_og_rent.pack(side="right")
 
-        og_refill_row = ttk.Frame(mail)
-        og_refill_row.grid(row=3, column=0, columnspan=3, sticky="we", pady=2)
-        ttk.Checkbutton(
-            og_refill_row,
-            text="Tự thuê bù khi hết pool",
-            variable=self.var_og_auto_refill,
-            command=self._on_og_auto_refill_toggle,
-        ).pack(side="left")
-        ttk.Label(og_refill_row, text="Bù/lần:").pack(side="left", padx=(8, 2))
-        ttk.Entry(og_refill_row, textvariable=self.var_og_refill_qty, width=3).pack(side="left")
-        ttk.Label(og_refill_row, text="Trần tối đa:").pack(side="left", padx=(8, 2))
-        ttk.Entry(og_refill_row, textvariable=self.var_og_refill_max, width=4).pack(side="left")
-        ttk.Label(og_refill_row, text="(0=∞)", foreground="#666").pack(side="left", padx=(3, 0))
+        refill_shared_row = ttk.Frame(mail)
+        refill_shared_row.grid(row=1, column=0, columnspan=3, sticky="we", pady=2)
+        ttk.Label(refill_shared_row, text="Tự thuê bù:", foreground="#475569").pack(side="left")
+        ttk.Label(refill_shared_row, text="Bù/lần:").pack(side="left", padx=(8, 2))
+        ttk.Entry(refill_shared_row, textvariable=self.var_og_refill_qty, width=3).pack(side="left")
+        ttk.Label(refill_shared_row, text="Trần tối đa:").pack(side="left", padx=(8, 2))
+        ttk.Entry(refill_shared_row, textvariable=self.var_og_refill_max, width=4).pack(side="left")
+        ttk.Label(refill_shared_row, text="(0=∞)", foreground="#666").pack(side="left", padx=(3, 0))
 
         g94_row = ttk.Frame(mail)
         g94_row.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
@@ -412,31 +401,8 @@ class App:
         self.btn_smm_rent = ttk.Button(smm_rent_row, text="Thuê ShopMMO", command=self._rent_shopmailmmo)
         self.btn_smm_rent.pack(side="right")
 
-        oa_row = ttk.Frame(mail)
-        oa_row.grid(row=8, column=0, columnspan=3, sticky="we", pady=3)
-        ttk.Label(oa_row, text="OtpAPTM Key:", foreground="#4338ca").pack(side="left")
-        self.ent_oa_key = ttk.Entry(oa_row, textvariable=self.var_oa_key, width=14, show="*")
-        self.ent_oa_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        ttk.Checkbutton(oa_row, text="Hiện", variable=self.var_oa_show, command=self._toggle_otpaptm_key).pack(side="left", padx=(0, 4))
-        self.btn_oa_check = ttk.Button(oa_row, text="Check kho/dư", command=self._check_otpaptm)
-        self.btn_oa_check.pack(side="right")
-
-        oa_rent_row = ttk.Frame(mail)
-        oa_rent_row.grid(row=9, column=0, columnspan=3, sticky="we", pady=2)
-        ttk.Label(oa_rent_row, text="iCloud (300đ)", foreground="#4338ca").pack(side="left")
-        ttk.Checkbutton(
-            oa_rent_row,
-            text="Tự thuê bù OtpAPTM",
-            variable=self.var_oa_auto_refill,
-            command=self._on_oa_auto_refill_toggle,
-        ).pack(side="left", padx=(8, 6))
-        ttk.Label(oa_rent_row, text="SL:").pack(side="left")
-        ttk.Entry(oa_rent_row, textvariable=self.var_oa_qty, width=3).pack(side="left", padx=(3, 6))
-        self.btn_oa_rent = ttk.Button(oa_rent_row, text="Thuê iCloud", command=self._rent_otpaptm)
-        self.btn_oa_rent.pack(side="right")
-
         cs_row = ttk.Frame(mail)
-        cs_row.grid(row=10, column=0, columnspan=3, sticky="we", pady=3)
+        cs_row.grid(row=8, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(cs_row, text="CodeSMS Key:", foreground="#c2410c").pack(side="left")
         self.ent_cs_key = ttk.Entry(cs_row, textvariable=self.var_cs_key, width=14, show="*")
         self.ent_cs_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
@@ -445,7 +411,7 @@ class App:
         self.btn_cs_check.pack(side="right")
 
         cs_rent_row = ttk.Frame(mail)
-        cs_rent_row.grid(row=11, column=0, columnspan=3, sticky="we", pady=2)
+        cs_rent_row.grid(row=9, column=0, columnspan=3, sticky="we", pady=2)
         self.cmb_cs_ver = ttk.Combobox(
             cs_rent_row,
             textvariable=self.var_cs_ver,
@@ -475,14 +441,14 @@ class App:
         self.btn_cs_rent.pack(side="right")
 
         aptm_row = ttk.Frame(mail)
-        aptm_row.grid(row=12, column=0, columnspan=3, sticky="we", pady=3)
+        aptm_row.grid(row=10, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(aptm_row, text="API aptm:").pack(side="left")
         ttk.Entry(aptm_row, textvariable=self.var_mail_api, width=20).pack(side="left", fill="x", expand=True, padx=(4, 8))
         ttk.Label(aptm_row, text="Admin:").pack(side="left")
         ttk.Entry(aptm_row, textvariable=self.var_mail_admin, width=18).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         alias_ref = ttk.Frame(mail)
-        alias_ref.grid(row=13, column=0, columnspan=3, sticky="we", pady=3)
+        alias_ref.grid(row=11, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Label(alias_ref, text="Domain:").pack(side="left")
         ttk.Entry(alias_ref, textvariable=self.var_mail_domain, width=12).pack(side="left", fill="x", expand=True, padx=(4, 6))
         ttk.Label(alias_ref, text="Mã mời:").pack(side="left")
@@ -494,8 +460,8 @@ class App:
         ).pack(side="left")
         mail.columnconfigure(1, weight=1)
 
-        vpn = ttk.LabelFrame(mid, text=" ProtonVPN — WireGuard (chỉ Chrome tool) / OpenVPN ", padding=10)
-        vpn.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        vpn = ttk.LabelFrame(settings_wrap, text=" ProtonVPN — WireGuard (chỉ Chrome tool) / OpenVPN ", padding=12)
+        vpn.pack(fill="x", pady=(12, 0))
         self.var_vpn_enabled = tk.BooleanVar(value=False)
         self.var_wg_enabled = tk.BooleanVar(value=False)
         self.var_vpn_proto = tk.StringVar(value="wg")
@@ -629,7 +595,6 @@ class App:
         ttk.Button(g_bar, text="OtpGmail", width=9, command=lambda: self._select_only_source("otpgmail")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Gmail94", width=8, command=lambda: self._select_only_source("gmail94")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="ShopMMO", width=9, command=lambda: self._select_only_source("shopmailmmo")).pack(side="right", padx=(0, 3))
-        ttk.Button(g_bar, text="iCloud", width=6, command=lambda: self._select_only_source("otpaptm")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="CodeSMS", width=8, command=lambda: self._select_only_source("otpcodesms")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Thật", width=5, command=lambda: self._select_only_source("direct")).pack(side="right", padx=(0, 3))
         ttk.Button(g_bar, text="Tất cả", width=6, command=self._select_all_gmails).pack(side="right", padx=(0, 3))
@@ -692,6 +657,261 @@ class App:
         bottom.add(gmail_frame, weight=1)
         bottom.add(log_frame, weight=2)
 
+        self._build_stats_tab(tab_stats)
+
+    def _on_tab_changed(self, _event=None) -> None:
+        try:
+            cur = self.notebook.select()
+            if cur == str(self._tab_stats):
+                self._refresh_stats_tab()
+        except Exception:
+            pass
+
+    def _build_stats_tab(self, parent: ttk.Frame) -> None:
+        bg_outer = "#0b1220"
+        bg_header = "#111827"
+        bg_table = "#0f172a"
+
+        wrap = tk.Frame(parent, bg=bg_outer, padx=14, pady=14)
+        wrap.pack(fill="both", expand=True)
+
+        card = tk.Frame(wrap, bg=bg_table, highlightthickness=1, highlightbackground="#1e293b")
+        card.pack(fill="both", expand=True)
+
+        hdr = tk.Frame(card, bg=bg_header, padx=14, pady=10)
+        hdr.pack(fill="x")
+        tk.Label(
+            hdr,
+            text="📅  Thống Kê Chi Tiết Theo Ngày (Reg · Chi Phí Mail · Video)",
+            font=("Segoe UI", 11, "bold"),
+            bg=bg_header,
+            fg="#f8fafc",
+        ).pack(side="left")
+        self.lbl_stats_days = tk.Label(
+            hdr,
+            text="0 ngày",
+            font=("Segoe UI", 8, "bold"),
+            bg="#1e293b",
+            fg="#94a3b8",
+            padx=8,
+            pady=2,
+        )
+        self.lbl_stats_days.pack(side="left", padx=(10, 0))
+
+        self.var_stats_provider = tk.StringVar(value="Tất cả nguồn")
+        self.var_stats_range = tk.StringVar(value="30 ngày")
+        tk.Button(
+            hdr,
+            text="Làm mới",
+            font=("Segoe UI", 9, "bold"),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            activebackground="#334155",
+            activeforeground="#f8fafc",
+            relief="flat",
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=self._refresh_stats_tab,
+        ).pack(side="right", padx=(6, 0))
+        cmb_range = ttk.Combobox(
+            hdr,
+            textvariable=self.var_stats_range,
+            values=("7 ngày", "14 ngày", "30 ngày", "Tất cả ngày"),
+            width=12,
+            state="readonly",
+        )
+        cmb_range.pack(side="right", padx=(6, 0))
+        cmb_range.bind("<<ComboboxSelected>>", lambda _e: self._refresh_stats_tab())
+        cmb_prov = ttk.Combobox(
+            hdr,
+            textvariable=self.var_stats_provider,
+            values=("Tất cả nguồn", "ShopMailMMO", "Gmail94", "OtpGmail", "OtpAPTM", "OtpCodeSMS"),
+            width=14,
+            state="readonly",
+        )
+        cmb_prov.pack(side="right")
+        cmb_prov.bind("<<ComboboxSelected>>", lambda _e: self._refresh_stats_tab())
+
+        tk.Frame(card, bg="#1e293b", height=1).pack(fill="x")
+
+        # Column specs: (label, weight, anchor)
+        self._stats_cols = [
+            ("Ngày", 22, "w"),
+            ("Acc Muse Reg", 12, "e"),
+            ("Gmail Thuê", 11, "e"),
+            ("Acc / Gmail", 11, "e"),
+            ("Hoàn / Hủy", 10, "e"),
+            ("Tiền Thực Chi", 13, "e"),
+            ("Giá TB / Acc", 11, "e"),
+            ("Video Đã Tạo", 12, "e"),
+        ]
+
+        col_hdr = tk.Frame(card, bg=bg_table, padx=16, pady=9)
+        col_hdr.pack(fill="x")
+        for col_idx, (title, weight, anc) in enumerate(self._stats_cols):
+            col_hdr.columnconfigure(col_idx, weight=weight, uniform="stcol")
+            tk.Label(
+                col_hdr,
+                text=title,
+                font=("Segoe UI", 9, "bold"),
+                bg=bg_table,
+                fg="#94a3b8",
+                anchor=anc,
+            ).grid(row=0, column=col_idx, sticky="we", padx=4)
+
+        tk.Frame(card, bg="#1e293b", height=1).pack(fill="x")
+
+        body_wrap = tk.Frame(card, bg=bg_table)
+        body_wrap.pack(fill="both", expand=True)
+        self.stats_canvas = tk.Canvas(body_wrap, bg=bg_table, highlightthickness=0, borderwidth=0)
+        st_scroll = ttk.Scrollbar(body_wrap, orient="vertical", command=self.stats_canvas.yview)
+        self.stats_inner = tk.Frame(self.stats_canvas, bg=bg_table)
+        self._stats_win = self.stats_canvas.create_window((0, 0), window=self.stats_inner, anchor="nw")
+        self.stats_canvas.configure(yscrollcommand=st_scroll.set)
+        self.stats_canvas.pack(side="left", fill="both", expand=True)
+        st_scroll.pack(side="right", fill="y")
+        self.stats_inner.bind(
+            "<Configure>",
+            lambda _e: self.stats_canvas.configure(scrollregion=self.stats_canvas.bbox("all")),
+        )
+        self.stats_canvas.bind(
+            "<Configure>",
+            lambda e: self.stats_canvas.itemconfigure(self._stats_win, width=e.width),
+        )
+        self.stats_canvas.bind("<Enter>", lambda _e: self.stats_canvas.bind_all("<MouseWheel>", self._on_stats_wheel))
+        self.stats_canvas.bind("<Leave>", lambda _e: self.stats_canvas.unbind_all("<MouseWheel>"))
+
+        tk.Frame(card, bg="#334155", height=1).pack(fill="x")
+        self.stats_footer = tk.Frame(card, bg="#131c2e", padx=16, pady=10)
+        self.stats_footer.pack(fill="x")
+
+        self.lbl_stats_note = tk.Label(
+            wrap,
+            text=(
+                "Nguồn cục bộ: acc_da_tao.txt & gmail_* / *_expired.txt  ·  "
+                "Đơn giá ước tính: ShopMailMMO 500đ · Gmail94 550đ · OtpAPTM 300đ · OtpGmail 1.150đ/350đ · OtpCodeSMS 1.000đ  ·  "
+                "Video Đã Tạo: hiển thị '-' (cục bộ chưa ghi nhận số video)"
+            ),
+            font=("Segoe UI", 8),
+            bg=bg_outer,
+            fg="#64748b",
+            anchor="w",
+        )
+        self.lbl_stats_note.pack(fill="x", pady=(8, 0))
+
+        self._refresh_stats_tab()
+
+    def _on_stats_wheel(self, event) -> None:
+        try:
+            self.stats_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        except Exception:
+            pass
+
+    def _render_stats_row(
+        self,
+        parent: tk.Frame,
+        row: DailyStatRow,
+        bg: str,
+        is_total: bool = False,
+    ) -> None:
+        if is_total:
+            fr = parent
+        else:
+            fr = tk.Frame(parent, bg=bg, padx=16, pady=9)
+            fr.pack(fill="x")
+        for col_idx, (_title, weight, _anc) in enumerate(self._stats_cols):
+            fr.columnconfigure(col_idx, weight=weight, uniform="stcol")
+
+        date_cell = tk.Frame(fr, bg=bg)
+        date_cell.grid(row=0, column=0, sticky="we", padx=4)
+        date_font = ("Consolas", 10, "bold")
+        date_fg = "#facc15" if is_total else "#f8fafc"
+        lbl_d = tk.Label(
+            date_cell,
+            text=("Tổng cộng" if is_total else row.date),
+            font=(("Segoe UI", 10, "bold") if is_total else date_font),
+            bg=bg,
+            fg=date_fg,
+        )
+        lbl_d.pack(side="left")
+        if (not is_total) and row.is_today:
+            tk.Label(
+                date_cell,
+                text="Hôm nay",
+                font=("Segoe UI", 8, "bold"),
+                bg="#164e63",
+                fg="#7dd3fc",
+                padx=7,
+                pady=1,
+            ).pack(side="left", padx=(8, 0))
+
+        acc_txt = fmt_int_vn(row.acc_reg)
+        rent_txt = fmt_int_vn(row.rented)
+        ratio_txt = f"{row.acc_per_mail:.2f}x" if row.rented > 0 else "-"
+        ref_txt = fmt_int_vn(row.refunded)
+        spent_txt = fmt_vnd(row.spent_vnd)
+        avg_txt = fmt_vnd(row.avg_per_acc) if row.acc_reg > 0 else "-"
+        vid_txt = fmt_int_vn(row.videos) if row.videos is not None else "-"
+
+        vals = [
+            (acc_txt, "#4ade80", "e", ("Consolas", 10, "bold")),
+            (rent_txt, "#f8fafc", "e", ("Consolas", 10)),
+            (ratio_txt, "#cbd5e1", "e", ("Consolas", 10)),
+            (ref_txt, "#94a3b8", "e", ("Consolas", 10)),
+            (spent_txt, "#facc15", "e", ("Consolas", 10, "bold")),
+            (avg_txt, "#e2e8f0", "e", ("Consolas", 10)),
+            (vid_txt, "#c084fc", "e", ("Consolas", 10, "bold")),
+        ]
+        for offset, (txt, fg, anc, fnt) in enumerate(vals, start=1):
+            tk.Label(fr, text=txt, font=fnt, bg=bg, fg=fg, anchor=anc).grid(
+                row=0, column=offset, sticky="we", padx=4
+            )
+        if not is_total:
+            tk.Frame(parent, bg="#1e293b", height=1).pack(fill="x")
+
+    def _refresh_stats_tab(self) -> None:
+        if not hasattr(self, "stats_inner"):
+            return
+        prov_map = {
+            "Tất cả nguồn": "all",
+            "ShopMailMMO": "shopmailmmo",
+            "Gmail94": "gmail94",
+            "OtpGmail": "otpgmail",
+            "OtpAPTM": "otpaptm",
+            "OtpCodeSMS": "otpcodesms",
+        }
+        range_map = {
+            "7 ngày": 7,
+            "14 ngày": 14,
+            "30 ngày": 30,
+            "Tất cả ngày": 0,
+        }
+        prov = prov_map.get(self.var_stats_provider.get(), "all")
+        max_days = range_map.get(self.var_stats_range.get(), 30)
+        rows, totals = compute_daily_stats(self.cfg, provider_filter=prov, max_days=max_days)
+
+        for w in self.stats_inner.winfo_children():
+            w.destroy()
+        for w in self.stats_footer.winfo_children():
+            w.destroy()
+
+        self.lbl_stats_days.configure(text=f"{len(rows)} ngày")
+        if not rows:
+            tk.Label(
+                self.stats_inner,
+                text="Chưa có dữ liệu thống kê cục bộ (acc_da_tao.txt / gmail_*).",
+                font=("Segoe UI", 10),
+                bg="#0f172a",
+                fg="#64748b",
+                pady=28,
+            ).pack(fill="x")
+        else:
+            for idx, r in enumerate(rows):
+                bg = "#0f172a" if (idx % 2 == 0) else "#111b2e"
+                self._render_stats_row(self.stats_inner, r, bg=bg, is_total=False)
+        self._render_stats_row(self.stats_footer, totals, bg="#131c2e", is_total=True)
+
     def _file_row(self, parent, row: int, label: str, var: tk.StringVar, picker) -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=3)
         ttk.Entry(parent, textvariable=var, width=34).grid(row=row, column=1, sticky="we", pady=3)
@@ -746,7 +966,7 @@ class App:
         self.var_smm_key.set(cfg.shopmailmmo_api_key or "")
         self.var_smm_auto_refill.set(bool(cfg.shopmailmmo_auto_refill))
         self.var_oa_key.set(cfg.otpaptm_api_key or "")
-        self.var_oa_auto_refill.set(bool(cfg.otpaptm_auto_refill))
+        self.var_oa_auto_refill.set(False)
         self.var_cs_key.set(cfg.otpcodesms_api_key or "")
         self.var_cs_ver.set(normalize_version(cfg.otpcodesms_version))
         self.var_cs_service.set(cfg.otpcodesms_service or "")
@@ -834,7 +1054,7 @@ class App:
         cfg.shopmailmmo_refill_qty = cfg.otpgmail_refill_qty
         cfg.shopmailmmo_refill_max = cfg.otpgmail_refill_max
         cfg.otpaptm_api_key = self.var_oa_key.get().strip()
-        cfg.otpaptm_auto_refill = bool(self.var_oa_auto_refill.get())
+        cfg.otpaptm_auto_refill = False
         cfg.otpaptm_refill_qty = cfg.otpgmail_refill_qty
         cfg.otpaptm_refill_max = cfg.otpgmail_refill_max
         cfg.otpcodesms_api_key = self.var_cs_key.get().strip()
@@ -1105,7 +1325,7 @@ class App:
         if not entries:
             self._gmail_empty_label = ttk.Label(
                 self.gmail_inner,
-                text="Chưa có Gmail (thêm vào gmail.txt hoặc bấm Thuê CodeSMS / iCloud / ShopMMO / Gmail94 / OtpGmail).",
+                text="Chưa có Gmail (thêm vào gmail.txt hoặc bấm Thuê CodeSMS / ShopMMO / Gmail94).",
                 foreground="#666",
             )
             self._gmail_empty_label.pack(anchor="w", padx=4, pady=4)
@@ -1242,7 +1462,7 @@ class App:
         og_on = bool(self.var_og_auto_refill.get())
         g94_on = bool(self.var_g94_auto_refill.get())
         smm_on = bool(self.var_smm_auto_refill.get())
-        oa_on = bool(self.var_oa_auto_refill.get())
+        oa_on = False
         cs_on = bool(self.var_cs_auto_refill.get())
         self.cfg.otpgmail_auto_refill = og_on
         self.cfg.gmail94_auto_refill = g94_on
@@ -1428,7 +1648,7 @@ class App:
         self._sync_live_auto_refill()
 
     def _toggle_otpaptm_key(self) -> None:
-        self.ent_oa_key.configure(show="" if self.var_oa_show.get() else "*")
+        pass
 
     def _on_oa_auto_refill_toggle(self) -> None:
         if self.var_oa_auto_refill.get():
@@ -1806,8 +2026,6 @@ class App:
         self.btn_g94_rent.configure(state=state)
         self.btn_smm_check.configure(state=state)
         self.btn_smm_rent.configure(state=state)
-        self.btn_oa_check.configure(state=state)
-        self.btn_oa_rent.configure(state=state)
         self.btn_cs_check.configure(state=state)
         self.btn_cs_rent.configure(state=state)
 
@@ -2007,9 +2225,16 @@ class App:
             acc_groups = sorted({vpn_account_group(n) for n in sel_names}) if sel_names else ["acc1"]
             eff_cap = min(WireGuardPool.MAX_TUNNELS_PER_ACCOUNT * max(1, len(acc_groups)), WireGuardPool.MAX_CONCURRENT_TUNNELS)
             wp_ok = bool(find_wireproxy(self.cfg.wireproxy_exe))
+            mb_txt = f"chung máy {eff_cap}/{vpn_budget.MACHINE_MAX_VPNS} VPN"
+            try:
+                bs = vpn_budget.get_snapshot()
+                if bs.get("total_live", 0) > 0:
+                    mb_txt = f"máy {bs['total_live']}/{bs['max_vpns']} VPN (còn {bs['free_machine_slots']})"
+            except Exception:
+                pass
             parts = [
                 f"{sel}/{total} .conf",
-                f"{len(acc_groups)} acc ({eff_cap} VPN/máy)",
+                f"{len(acc_groups)} acc ({mb_txt})",
                 "wireproxy OK" if wp_ok else "Thiếu wireproxy.exe",
                 "Không đổi IP máy",
             ]
@@ -2527,8 +2752,6 @@ class App:
         self.btn_g94_rent.configure(state="disabled")
         self.btn_smm_check.configure(state="disabled")
         self.btn_smm_rent.configure(state="disabled")
-        self.btn_oa_check.configure(state="disabled")
-        self.btn_oa_rent.configure(state="disabled")
         self.btn_cs_check.configure(state="disabled")
         self.btn_cs_rent.configure(state="disabled")
         self.lbl_status.configure(text="Đang chạy...", foreground="#0f766e")

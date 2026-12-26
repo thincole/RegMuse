@@ -103,7 +103,13 @@ class HubVpnLeaseClient:
             self._warned_busy_ts = now
         self.log(f"[VPN HUB] {msg}")
 
-    def lease(self, candidates: list[str], shuffle: bool = True) -> tuple[str, str, int]:
+    def lease(
+        self,
+        candidates: list[str],
+        shuffle: bool = True,
+        max_per_client: int | None = None,
+        max_per_client_account: int | None = None,
+    ) -> tuple[str, str, int]:
         """Xin Hub cap doc quyen 1 file .conf tu danh sach candidates.
 
         Tra ve: (vpn_name_lower, status, wait_sec)
@@ -111,14 +117,20 @@ class HubVpnLeaseClient:
         """
         if not self.enabled or not candidates:
             return "", "unavailable", 0
+        eff_max_client = self.max_per_client if max_per_client is None else max(1, min(int(max_per_client), 20))
+        eff_max_client_acct = (
+            self.max_per_client_account
+            if max_per_client_account is None
+            else max(1, min(int(max_per_client_account), 10))
+        )
         payload = {
             "client_id": self.client_id,
             "candidates": [str(c).strip().lower() for c in candidates if str(c).strip()],
             "ttl_sec": self.ttl_sec,
-            "max_per_client": self.max_per_client,
+            "max_per_client": eff_max_client,
             "max_global": self.max_global,
             "max_per_account": self.max_per_account,
-            "max_per_client_account": self.max_per_client_account,
+            "max_per_client_account": eff_max_client_acct,
             "shuffle": bool(shuffle),
         }
         try:
@@ -156,7 +168,7 @@ class HubVpnLeaseClient:
             a_act = data.get("account_active", "?")
             a_max = data.get("max_per_account", self.max_per_account)
             ag_txt = f" [{ag}: {a_act}/{a_max}]" if ag else ""
-            self.log(f"[VPN HUB] Máy {self.client_id} mượn {name}{ag_txt} (máy: {c_act}/{self.max_per_client} | tổng: {g_act}/{g_max})")
+            self.log(f"[VPN HUB] Máy {self.client_id} mượn {name}{ag_txt} (máy: {c_act}/{eff_max_client} | tổng: {g_act}/{g_max})")
             return name, "leased", 0
 
         reason = str((data or {}).get("reason") or "busy")
@@ -166,15 +178,16 @@ class HubVpnLeaseClient:
         self._warn_busy(f"Đang chờ slot VPN ({reason}, toàn hệ thống {g_act}/{g_max})")
         return "", "busy", wait_sec
 
-    def heartbeat(self, vpn_names: list[str]) -> tuple[list[str], list[str]]:
+    def heartbeat(self, vpn_names: list[str], max_per_client: int | None = None) -> tuple[list[str], list[str]]:
         """Gia han cac file .conf may nay dang giu. Tra ve (renewed, lost_names)."""
         if not self.enabled or not vpn_names:
             return [], []
+        eff_max_client = self.max_per_client if max_per_client is None else max(1, min(int(max_per_client), 20))
         payload = {
             "client_id": self.client_id,
             "vpn_names": [str(n).strip().lower() for n in vpn_names if str(n).strip()],
             "ttl_sec": self.ttl_sec,
-            "max_per_client": self.max_per_client,
+            "max_per_client": eff_max_client,
             "max_global": self.max_global,
             "max_per_account": self.max_per_account,
         }

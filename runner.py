@@ -961,10 +961,18 @@ class Runner:
                 self.log(f"! WireGuard: {exc}")
                 return {"ok": 0, "fail": 0, "total": total}
             n_acc = max(1, len(self.wg_pool.account_groups))
-            acc_txt = f"{n_acc} acc ProtonVPN ({', '.join(self.wg_pool.account_groups)}), tối đa {self.wg_pool.max_tunnels} VPN/máy ({9 * n_acc}/{10 * n_acc} toàn hệ thống)"
+            eff_max_now, acct_caps_now, b_snap_now = self.wg_pool._get_budget_limits(force=True)
+            other_txt = b_snap_now.get("other_tools_summary") or ""
+            shared_txt = (
+                f", máy đang có {other_txt} -> Reg dùng tối đa {eff_max_now}/{b_snap_now.get('max_vpns', 6)} VPN "
+                f"({', '.join(f'{k}:{v}' for k, v in sorted(acct_caps_now.items()))})"
+                if int(b_snap_now.get("other_effective") or 0) > 0
+                else f", chung trần {b_snap_now.get('max_vpns', 6)} VPN/máy với MuseAI"
+            )
+            acc_txt = f"{n_acc} acc ProtonVPN ({', '.join(self.wg_pool.account_groups)}), tối đa {self.wg_pool.max_tunnels} VPN/máy ({9 * n_acc}/{10 * n_acc} toàn hệ thống{shared_txt})"
             wg_cap_txt = (
                 f"{workers} luồng chia sẻ {acc_txt}"
-                if workers > self.wg_pool.max_tunnels
+                if workers > max(1, eff_max_now)
                 else f"{workers} luồng mỗi luồng 1 IP riêng ({acc_txt}"
             )
             hub_vpn_txt = (

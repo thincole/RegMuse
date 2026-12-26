@@ -18,6 +18,7 @@ import weakref
 from typing import Callable
 
 import requests
+import vpn_budget
 
 Log = Callable[[str], None]
 
@@ -278,6 +279,7 @@ class OpenVPNManager:
         self.current_file = ""
         self.current_ip = ""
         self.current_entry_ip = ""
+        self._budget_owner = vpn_budget.make_owner_id("reg_muse", tag=f"ovpn_{id(self) & 0xFFFF:x}")
 
         atexit.register(_atexit_cleanup, weakref.ref(self))
 
@@ -348,6 +350,22 @@ class OpenVPNManager:
 
         self.disconnect()
 
+        allowed, b_snap = vpn_budget.wait_for_budget(
+            self._budget_owner,
+            "reg_muse",
+            wanted_count=1,
+            accounts={"acc1": 1},
+            timeout=8.0,
+            stop_event=self.stop_event,
+        )
+        if allowed < 1:
+            vpn_budget.clear_reservation(self._budget_owner)
+            other_txt = b_snap.get("other_tools_summary") or f"tool khác ({b_snap.get('other_live', 0)} VPN)"
+            raise VPNError(
+                f"Máy đã đạt trần {b_snap.get('max_vpns', 6)}/{b_snap.get('max_vpns', 6)} VPN "
+                f"({other_txt} đang giữ hết slot). Hãy giảm VPN bên MuseAI trước khi bật OpenVPN ở Reg MuseAcc."
+            )
+
         name = os.path.basename(ovpn_path)
         work_dir = tempfile.mkdtemp(prefix="muse_ovpn_")
         exit_suffix = extract_proton_exit_suffix(ovpn_path)
@@ -405,6 +423,12 @@ class OpenVPNManager:
             self._mgmt_port = mgmt_port
             self._temp_dir = work_dir
             self._auth_file = auth_file
+        vpn_budget.sync_tunnels(
+            self._budget_owner,
+            "reg_muse",
+            [{"pid": int(proc.pid), "name": name, "account_group": "acc1", "proto": "openvpn"}],
+            clear_reserve=True,
+        )
 
         line_queue: queue.Queue[str | None] = queue.Queue()
         tail: list[str] = []
@@ -569,6 +593,10 @@ class OpenVPNManager:
         _secure_remove(auth_file)
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
+        try:
+            vpn_budget.clear_owner(self._budget_owner)
+        except Exception:
+            pass
 
         if was_connected:
             time.sleep(0.6)
