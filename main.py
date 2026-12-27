@@ -48,7 +48,7 @@ from otpcodesms import (
 from runner import Runner
 from sheet import match_good_vpn_files, read_good_ips
 from shopmailmmo import ShopMailMMOClient, ShopMailMMOError, ShopMailMMOFatalError
-from stats import compute_daily_stats, fmt_int_vn, fmt_vnd
+from stats import DailyStatRow, compute_daily_stats, fmt_int_vn, fmt_vnd
 from vpn_lease import HubVpnLeaseClient, default_client_id
 import vpn_budget
 from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_files, vpn_account_group
@@ -1851,9 +1851,10 @@ class App:
             return
         qty = max(1, min(self._int(self.var_g94_qty.get(), 1), 50))
         svc = (cfg.gmail94_service or "museai").strip().lower() or "museai"
+        g94_price = int(self._provider_prices.get("gmail94", 550) or 550)
         self.btn_g94_rent.configure(state="disabled")
         self.btn_g94_check.configure(state="disabled")
-        self._log(f"[GMAIL94] Đang thuê {qty} Gmail dịch vụ {svc} (500đ/mail)...")
+        self._log(f"[GMAIL94] Đang thuê {qty} Gmail dịch vụ {svc} ({g94_price:,}đ/mail)...")
 
         def _worker() -> None:
             try:
@@ -1863,8 +1864,10 @@ class App:
                     raise Gmail94Error("Gmail94 không trả về tài khoản nào.")
                 added = append_gmail94_accounts(cfg.abs(cfg.gmail94_gmail_file), orders)
                 bal_txt = ""
+                bal_val = None
                 try:
-                    bal_txt = f" | còn dư {cli.balance():,}đ"
+                    bal_val = int(cli.balance())
+                    bal_txt = f" | còn dư {bal_val:,}đ"
                 except Exception:
                     pass
                 new_addrs = [o.email for o in orders]
@@ -1875,6 +1878,8 @@ class App:
                 )
 
                 def _refresh() -> None:
+                    if bal_val is not None:
+                        self._set_provider_balance("gmail94", bal_val)
                     self._load_gmail_list(saved_selection=new_addrs, sync_accounts=False)
                     self.var_otp_mode.set("auto")
                     save_config(self._collect())
@@ -2207,6 +2212,7 @@ class App:
         self._settings_log("[TEST WG] Đang kiểm tra kết nối IP WireGuard...")
 
         def _worker() -> None:
+            pool: WireGuardPool | None = None
             try:
                 pool = WireGuardPool(
                     wg_source=cfg.abs(cfg.wg_dir),
@@ -2231,6 +2237,11 @@ class App:
             except Exception as exc:
                 self._settings_log(f"[TEST WG] Lỗi: {exc}", level="err")
             finally:
+                if pool is not None:
+                    try:
+                        pool.close_all()
+                    except Exception:
+                        pass
                 self.root.after(0, lambda: self.btn_vpn_test.configure(state="normal"))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -2361,6 +2372,7 @@ class App:
                 messagebox.showerror(APP_TITLE, f"Lỗi cấu hình ProtonVPN WireGuard (.conf):\n{exc}")
                 return
         self.running = True
+        self._last_refill_seen_len = 0
         self.stop_event.clear()
         self.force_stop_event.clear()
         os.makedirs(os.path.join(BASE_DIR, "logs"), exist_ok=True)

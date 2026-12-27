@@ -417,6 +417,28 @@ class GmailPoolScheduler:
                 return persist, f"! Lặp vòng: loại vĩnh viễn {email} ({last_msg})"
             return persist, f"! Lặp vòng: bỏ qua trong phiên {email} ({last_msg})"
 
+        is_checkpoint = (
+            ("xac nhan nguoi that" in low_err)
+            or ("xác nhận bạn là người thật" in low_err)
+            or ("confirm that you're human" in low_err)
+            or ("http checkpoint" in low_err)
+        )
+        if is_checkpoint:
+            self.welcome_hits[email] = 0
+            self.otp_timeouts[email] = 0
+            self.consec_fails[email] = 0
+            persist, sleep_h, wake_hm = self._enter_t3_locked(
+                email,
+                is_repeat=(prev_tier == 2 and wc_cur >= 2),
+                now_ts=now_done,
+                reason_fmt=lambda h: f"dính checkpoint ({tot_ok} acc, ngủ {h}h)",
+                wakes=wc_cur,
+            )
+            return persist, (
+                f"! [VẮT KIỆT Tầng 3] {email} dính checkpoint Meta (đợt {wo_cur}/{max_per_wave}, tổng {tot_ok} acc) "
+                f"-> ngủ {sleep_h}h tránh lặp welcome/timeout (tự thăm dò lại lúc {wake_hm})"
+            )
+
         if is_welcome or is_otp_to:
             if is_welcome:
                 self.welcome_hits[email] = self.welcome_hits.get(email, 0) + 1

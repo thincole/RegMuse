@@ -11,6 +11,25 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 MAX_WORKERS = 24
 _GMAIL_STATE_LOCK = threading.Lock()
+_RENTAL_FILE_LOCK = threading.Lock()
+_USED_FILE_LOCK = threading.Lock()
+
+
+def _atomic_write_lines(path: str, lines: list[str]) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for ln in lines:
+                fh.write(ln + "\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
 
 DEFAULTS = {
     "gmail_file": "gmail.txt",
@@ -283,32 +302,30 @@ def append_otpcodesms_accounts(path: str, orders: list) -> int:
     """Luu danh sach don otpcodesms.site vao gmail_otpcodesms.txt (tranh trung lap)."""
     from otpcodesms import parse_otpcodesms_line
 
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    existing: dict[str, str] = {}
-    order: list[str] = []
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_otpcodesms_line(line)
-                if acc is not None and acc.email not in existing:
-                    existing[acc.email] = acc.to_line()
-                    order.append(acc.email)
-    added = 0
-    now_ts = int(time.time())
-    for acc in orders:
-        addr = acc.email.strip().lower()
-        if not addr:
-            continue
-        if int(getattr(acc, "created_at", 0) or 0) <= 0:
-            acc.created_at = now_ts
-        if addr not in existing:
-            order.append(addr)
-            added += 1
-        existing[addr] = acc.to_line()
-    with open(path, "w", encoding="utf-8") as fh:
-        for addr in order:
-            fh.write(existing[addr] + "\n")
-    return added
+    with _RENTAL_FILE_LOCK:
+        existing: dict[str, str] = {}
+        order: list[str] = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    acc = parse_otpcodesms_line(line)
+                    if acc is not None and acc.email not in existing:
+                        existing[acc.email] = acc.to_line()
+                        order.append(acc.email)
+        added = 0
+        now_ts = int(time.time())
+        for acc in orders:
+            addr = acc.email.strip().lower()
+            if not addr:
+                continue
+            if int(getattr(acc, "created_at", 0) or 0) <= 0:
+                acc.created_at = now_ts
+            if addr not in existing:
+                order.append(addr)
+                added += 1
+            existing[addr] = acc.to_line()
+        _atomic_write_lines(path, [existing[addr] for addr in order])
+        return added
 
 
 def archive_dead_otpcodesms(cfg: Config, email: str, reason: str = "") -> bool:
@@ -317,31 +334,31 @@ def archive_dead_otpcodesms(cfg: Config, email: str, reason: str = "") -> bool:
 
     target = (email or "").strip().lower()
     src_path = cfg.abs(cfg.otpcodesms_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
+    if not target or not src_path:
         return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_otpcodesms_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("otpcodesms_expired.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
+    with _RENTAL_FILE_LOCK:
+        if not os.path.isfile(src_path):
+            return False
+        keep_lines: list[str] = []
+        removed_line = ""
+        with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                acc = parse_otpcodesms_line(line)
+                if acc is not None and acc.email == target:
+                    removed_line = line
+                else:
+                    keep_lines.append(line)
+        if not removed_line:
+            return False
+        _atomic_write_lines(src_path, keep_lines)
+        dead_path = cfg.abs("otpcodesms_expired.txt")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(dead_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{removed_line} # {stamp} | {reason}\n")
+        return True
 
 
 def read_shopmailmmo_accounts(cfg: Config) -> dict[str, "ShopMailMMOOrder"]:
@@ -365,32 +382,30 @@ def append_shopmailmmo_accounts(path: str, orders: list) -> int:
     """Luu danh sach don ShopMailMMO.com vao gmail_shopmailmmo.txt (tranh trung lap)."""
     from shopmailmmo import parse_shopmailmmo_line
 
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    existing: dict[str, str] = {}
-    order: list[str] = []
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_shopmailmmo_line(line)
-                if acc is not None and acc.email not in existing:
-                    existing[acc.email] = acc.to_line()
-                    order.append(acc.email)
-    added = 0
-    now_ts = int(time.time())
-    for acc in orders:
-        addr = acc.email.strip().lower()
-        if not addr:
-            continue
-        if int(getattr(acc, "created_at", 0) or 0) <= 0:
-            acc.created_at = now_ts
-        if addr not in existing:
-            order.append(addr)
-            added += 1
-        existing[addr] = acc.to_line()
-    with open(path, "w", encoding="utf-8") as fh:
-        for addr in order:
-            fh.write(existing[addr] + "\n")
-    return added
+    with _RENTAL_FILE_LOCK:
+        existing: dict[str, str] = {}
+        order: list[str] = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    acc = parse_shopmailmmo_line(line)
+                    if acc is not None and acc.email not in existing:
+                        existing[acc.email] = acc.to_line()
+                        order.append(acc.email)
+        added = 0
+        now_ts = int(time.time())
+        for acc in orders:
+            addr = acc.email.strip().lower()
+            if not addr:
+                continue
+            if int(getattr(acc, "created_at", 0) or 0) <= 0:
+                acc.created_at = now_ts
+            if addr not in existing:
+                order.append(addr)
+                added += 1
+            existing[addr] = acc.to_line()
+        _atomic_write_lines(path, [existing[addr] for addr in order])
+        return added
 
 
 def archive_dead_shopmailmmo(cfg: Config, email: str, reason: str = "") -> bool:
@@ -399,31 +414,31 @@ def archive_dead_shopmailmmo(cfg: Config, email: str, reason: str = "") -> bool:
 
     target = (email or "").strip().lower()
     src_path = cfg.abs(cfg.shopmailmmo_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
+    if not target or not src_path:
         return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_shopmailmmo_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("shopmailmmo_expired.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
+    with _RENTAL_FILE_LOCK:
+        if not os.path.isfile(src_path):
+            return False
+        keep_lines: list[str] = []
+        removed_line = ""
+        with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                acc = parse_shopmailmmo_line(line)
+                if acc is not None and acc.email == target:
+                    removed_line = line
+                else:
+                    keep_lines.append(line)
+        if not removed_line:
+            return False
+        _atomic_write_lines(src_path, keep_lines)
+        dead_path = cfg.abs("shopmailmmo_expired.txt")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(dead_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{removed_line} # {stamp} | {reason}\n")
+        return True
 
 
 def read_gmail94_accounts(cfg: Config) -> dict[str, "Gmail94Order"]:
@@ -447,32 +462,30 @@ def append_gmail94_accounts(path: str, orders: list) -> int:
     """Luu danh sach don Gmail94.com vao gmail_gmail94.txt (tranh trung lap)."""
     from gmail94 import parse_gmail94_line
 
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    existing: dict[str, str] = {}
-    order: list[str] = []
-    if os.path.isfile(path):
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
-                acc = parse_gmail94_line(line)
-                if acc is not None and acc.email not in existing:
-                    existing[acc.email] = acc.to_line()
-                    order.append(acc.email)
-    added = 0
-    now_ts = int(time.time())
-    for acc in orders:
-        addr = acc.email.strip().lower()
-        if not addr:
-            continue
-        if int(getattr(acc, "created_at", 0) or 0) <= 0:
-            acc.created_at = now_ts
-        if addr not in existing:
-            order.append(addr)
-            added += 1
-        existing[addr] = acc.to_line()
-    with open(path, "w", encoding="utf-8") as fh:
-        for addr in order:
-            fh.write(existing[addr] + "\n")
-    return added
+    with _RENTAL_FILE_LOCK:
+        existing: dict[str, str] = {}
+        order: list[str] = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    acc = parse_gmail94_line(line)
+                    if acc is not None and acc.email not in existing:
+                        existing[acc.email] = acc.to_line()
+                        order.append(acc.email)
+        added = 0
+        now_ts = int(time.time())
+        for acc in orders:
+            addr = acc.email.strip().lower()
+            if not addr:
+                continue
+            if int(getattr(acc, "created_at", 0) or 0) <= 0:
+                acc.created_at = now_ts
+            if addr not in existing:
+                order.append(addr)
+                added += 1
+            existing[addr] = acc.to_line()
+        _atomic_write_lines(path, [existing[addr] for addr in order])
+        return added
 
 
 def archive_dead_gmail94(cfg: Config, email: str, reason: str = "") -> bool:
@@ -481,31 +494,31 @@ def archive_dead_gmail94(cfg: Config, email: str, reason: str = "") -> bool:
 
     target = (email or "").strip().lower()
     src_path = cfg.abs(cfg.gmail94_gmail_file)
-    if not target or not src_path or not os.path.isfile(src_path):
+    if not target or not src_path:
         return False
-    keep_lines: list[str] = []
-    removed_line = ""
-    with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            acc = parse_gmail94_line(line)
-            if acc is not None and acc.email == target:
-                removed_line = line
-            else:
-                keep_lines.append(line)
-    if not removed_line:
-        return False
-    with open(src_path, "w", encoding="utf-8") as fh:
-        for ln in keep_lines:
-            fh.write(ln + "\n")
-    dead_path = cfg.abs("gmail94_expired.txt")
-    import time as _time
-    stamp = _time.strftime("%Y-%m-%d %H:%M:%S")
-    with open(dead_path, "a", encoding="utf-8") as fh:
-        fh.write(f"{removed_line} # {stamp} | {reason}\n")
-    return True
+    with _RENTAL_FILE_LOCK:
+        if not os.path.isfile(src_path):
+            return False
+        keep_lines: list[str] = []
+        removed_line = ""
+        with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                acc = parse_gmail94_line(line)
+                if acc is not None and acc.email == target:
+                    removed_line = line
+                else:
+                    keep_lines.append(line)
+        if not removed_line:
+            return False
+        _atomic_write_lines(src_path, keep_lines)
+        dead_path = cfg.abs("gmail94_expired.txt")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(dead_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{removed_line} # {stamp} | {reason}\n")
+        return True
 
 
 def write_email_list(path: str, emails: list[str]) -> None:
@@ -551,46 +564,47 @@ def prune_expired_rentals(cfg: Config, max_age_sec: int | None = None) -> dict[s
 
     def _prune_file(src_rel: str, dead_rel: str, parser, is_expired, stamp_missing, key: str) -> None:
         src_path = cfg.abs(src_rel)
-        if not src_path or not os.path.isfile(src_path):
+        if not src_path:
             return
-        keep_lines: list[str] = []
-        expired_lines: list[str] = []
-        changed = False
-        try:
-            with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
-                raw_lines = [ln.strip() for ln in fh if ln.strip()]
-        except Exception:
-            return
-        for line in raw_lines:
-            acc = parser(line)
-            if acc is None:
-                keep_lines.append(line)
-                continue
-            if is_expired(acc):
-                expired_lines.append(line)
-                changed = True
-            else:
-                new_line = stamp_missing(acc, line)
-                if new_line != line:
-                    changed = True
-                keep_lines.append(new_line)
-        if not changed:
-            return
-        try:
-            with open(src_path, "w", encoding="utf-8") as fh:
-                for ln in keep_lines:
-                    fh.write(ln + "\n")
-        except Exception:
-            return
-        if expired_lines:
-            removed[key] = len(expired_lines)
-            dead_path = cfg.abs(dead_rel)
+        with _RENTAL_FILE_LOCK:
+            if not os.path.isfile(src_path):
+                return
+            keep_lines: list[str] = []
+            expired_lines: list[str] = []
+            changed = False
             try:
-                with open(dead_path, "a", encoding="utf-8") as fh:
-                    for ln in expired_lines:
-                        fh.write(f"{ln} # {stamp} | auto_expired_{eff_hours}h\n")
+                with open(src_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    raw_lines = [ln.strip() for ln in fh if ln.strip()]
             except Exception:
-                pass
+                return
+            for line in raw_lines:
+                acc = parser(line)
+                if acc is None:
+                    keep_lines.append(line)
+                    continue
+                if is_expired(acc):
+                    expired_lines.append(line)
+                    changed = True
+                else:
+                    new_line = stamp_missing(acc, line)
+                    if new_line != line:
+                        changed = True
+                    keep_lines.append(new_line)
+            if not changed:
+                return
+            try:
+                _atomic_write_lines(src_path, keep_lines)
+            except Exception:
+                return
+            if expired_lines:
+                removed[key] = len(expired_lines)
+                dead_path = cfg.abs(dead_rel)
+                try:
+                    with open(dead_path, "a", encoding="utf-8") as fh:
+                        for ln in expired_lines:
+                            fh.write(f"{ln} # {stamp} | auto_expired_{eff_hours}h\n")
+                except Exception:
+                    pass
 
     _prune_file(
         cfg.gmail94_gmail_file,
@@ -727,9 +741,10 @@ def read_used(cfg: Config) -> set[str]:
 
 def append_used(cfg: Config, email: str) -> None:
     path = cfg.abs(cfg.used_file)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(email.lower() + "\n")
+    with _USED_FILE_LOCK:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(email.lower() + "\n")
 
 
 def read_redeemed(cfg: Config) -> set[str]:
@@ -742,43 +757,50 @@ def read_redeemed(cfg: Config) -> set[str]:
 
 def append_redeemed(cfg: Config, email: str) -> None:
     path = cfg.abs(cfg.redeemed_file)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(email.lower() + "\n")
+    with _USED_FILE_LOCK:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(email.lower() + "\n")
 
 
 def remove_redeemed(cfg: Config, email: str) -> None:
     """Go gmail khoi da_quy_doi.txt sau khi da xoa khoi Meta de lan sau tao acc moi van quy doi duoc."""
     path = cfg.abs(cfg.redeemed_file)
-    if not os.path.isfile(path):
-        return
-    try:
-        lines = [ln.strip() for ln in open(path, encoding="utf-8", errors="ignore") if ln.strip()]
-    except Exception:
-        return
-    keep = [ln for ln in lines if ln.lower() != email.lower()]
-    if len(keep) == len(lines):
-        return
-    with open(path, "w", encoding="utf-8") as fh:
-        for ln in keep:
-            fh.write(ln + "\n")
+    with _USED_FILE_LOCK:
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+        except Exception:
+            return
+        keep = [ln for ln in lines if ln.lower() != email.lower()]
+        if len(keep) == len(lines):
+            return
+        try:
+            _atomic_write_lines(path, keep)
+        except Exception:
+            pass
 
 
 def remove_used(cfg: Config, email: str) -> None:
     """Go gmail khoi so 'dang ban' khi da xoa no khoi Tai khoan Meta."""
     path = cfg.abs(cfg.used_file)
-    if not os.path.isfile(path):
-        return
-    try:
-        lines = [ln.strip() for ln in open(path, encoding="utf-8", errors="ignore") if ln.strip()]
-    except Exception:
-        return
-    keep = [ln for ln in lines if ln.lower() != email.lower()]
-    if len(keep) == len(lines):
-        return
-    with open(path, "w", encoding="utf-8") as fh:
-        for ln in keep:
-            fh.write(ln + "\n")
+    with _USED_FILE_LOCK:
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+        except Exception:
+            return
+        keep = [ln for ln in lines if ln.lower() != email.lower()]
+        if len(keep) == len(lines):
+            return
+        try:
+            _atomic_write_lines(path, keep)
+        except Exception:
+            pass
 
 
 def append_created(cfg: Config, gmail: str, alias: str, code: str) -> None:

@@ -109,7 +109,7 @@ class Runner:
                 api_key=cfg.gmail94_api_key,
                 base=cfg.gmail94_api_base,
                 accounts=self.gmail94_accounts,
-                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
+                poll=max(min(float(cfg.mail_poll_seconds or 2.5), 2.5), 2.0),
                 timeout=cfg.mail_timeout_seconds,
             )
             if (self.gmail94_accounts or self.otp_mode == "gmail94" or (cfg.gmail94_api_key or "").strip())
@@ -121,7 +121,7 @@ class Runner:
                 api_key=cfg.shopmailmmo_api_key,
                 base=cfg.shopmailmmo_api_base,
                 accounts=self.shopmailmmo_accounts,
-                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
+                poll=max(min(float(cfg.mail_poll_seconds or 2.5), 2.5), 2.0),
                 timeout=cfg.mail_timeout_seconds,
             )
             if (self.shopmailmmo_accounts or self.otp_mode == "shopmailmmo" or (cfg.shopmailmmo_api_key or "").strip())
@@ -133,7 +133,7 @@ class Runner:
                 api_key=cfg.otpcodesms_api_key,
                 base=cfg.otpcodesms_api_base,
                 accounts=self.otpcodesms_accounts,
-                poll=max(min(float(cfg.mail_poll_seconds or 3.0), 4.0), 2.5),
+                poll=max(min(float(cfg.mail_poll_seconds or 2.5), 2.5), 2.0),
                 timeout=cfg.mail_timeout_seconds,
             )
             if (self.otpcodesms_accounts or self.otp_mode == "otpcodesms" or (cfg.otpcodesms_api_key or "").strip())
@@ -853,6 +853,8 @@ class Runner:
             wg_reusable = False
             wg_gate_hit = False
             wg_age_gate = False
+            wg_checkpoint = False
+            wg_waitlist = False
             wg_succeeded = False
             active_proxy = ""
             ovpn_name = ""
@@ -978,16 +980,29 @@ class Runner:
                         "wireguard",
                     )
                 )
-                # Giu nguyen tunnel WireGuard dang song neu loi chi do Muse/OTP/UI (tranh dong/mo lien tuc vuot han muc 180s UDP ProtonVPN)
-                wg_reusable = not is_net_err and not getattr(exc, "force_new_ip", False)
                 wg_age_gate = ("xac nhan do tuoi" in low_msg) or (
                     isinstance(exc, RescuableGateError) and exc.gate == "age_gate"
                 )
+                wg_checkpoint = ("xac nhan nguoi that" in low_msg) or (
+                    isinstance(exc, RescuableGateError) and exc.gate == "checkpoint"
+                )
+                wg_waitlist = ("danh sach cho" in low_msg) or (
+                    isinstance(exc, RescuableGateError) and exc.gate == "waitlist"
+                )
                 wg_gate_hit = (
-                    ("xac nhan nguoi that" in low_msg)
+                    wg_checkpoint
                     or wg_age_gate
-                    or ("danh sach cho" in low_msg)
+                    or wg_waitlist
                     or ("khong the tao tai khoan" in low_msg)
+                )
+                # Ngat ngay tunnel khi loi mang, dinh gate (checkpoint/age_gate/waitlist) hoac force_new_ip;
+                # giu lai tunnel khi loi chi do OTP/UI de tranh mo/dong UDP lien tuc.
+                wg_reusable = (
+                    not is_net_err
+                    and not wg_checkpoint
+                    and not wg_age_gate
+                    and not wg_waitlist
+                    and not getattr(exc, "force_new_ip", False)
                 )
                 self._log_job(job, f"LỖI (lần {attempt}/3): {message}")
                 rescued = False
@@ -1029,6 +1044,8 @@ class Runner:
                         reusable=wg_reusable,
                         gate_hit=wg_gate_hit,
                         age_gate=wg_age_gate,
+                        checkpoint_hit=wg_checkpoint,
+                        waitlist_hit=wg_waitlist,
                         succeeded=wg_succeeded,
                     )
         self.writer.append(job.email, "", f"Lỗi: {last_message}", job.email)

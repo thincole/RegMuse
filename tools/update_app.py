@@ -72,6 +72,8 @@ PROTECTED_FILE_PATTERNS = (
     "otpgmail_expired.txt",
     "gmail94_expired.txt",
     "shopmailmmo_expired.txt",
+    "otpaptm_expired.txt",
+    "otpcodesms_expired.txt",
     "da_quy_doi.txt",
     "acc_da_tao.txt",
     "ket_qua.csv",
@@ -443,7 +445,7 @@ def main() -> int:
     print(f" Phiên bản trước    : {old_ver}")
     print(f" Phiên bản hiện tại : {new_ver}")
     print()
-    print(" Khởi động lại phần mềm bằng: Chay_Tool.bat")
+    print(" Khởi động lại phần mềm bằng: Chay_Tool_Admin.bat")
     print("=" * 68)
     print()
     return 0

@@ -143,6 +143,8 @@ def match_good_vpn_files(files: list[str], good: dict) -> tuple[list[str], list[
 
 
 class SheetWriter:
+    _UPDATED_ROW_RE = re.compile(r"![A-Z]+(\d+)(?::[A-Z]+(\d+))?$", re.I)
+
     def __init__(self, cfg: Config, log: Callable[[str], None]):
         self.cfg = cfg
         self.log = log
@@ -150,9 +152,15 @@ class SheetWriter:
         self.ws = None
         self.error = ""
         self._last_invite = ""
+        self._last_invite_ts = 0.0
+        self._last_row = 0
+        self._last_stt = 0
         self._connect()
 
     def _connect(self) -> None:
+        self._last_row = 0
+        self._last_stt = 0
+        self._last_invite_ts = 0.0
         if not self.cfg.sheet_enabled:
             self.error = "tắt trong cài đặt"
             return
@@ -196,18 +204,102 @@ class SheetWriter:
             if not current:
                 self.ws.update_cell(1, index, name)
 
+    def _sync_tail_locked(self) -> tuple[int, str]:
+        """Doc phan duoi Google Sheet (toi da ~90 dong) de lay dung STT lon nhat va ma moi gan nhat.
+
+        Giam >150x du lieu tai ve khi sheet co hang chuc nghin dong ma van dong bo chuan giua nhieu may.
+        """
+        if self.ws is None:
+            return self._csv_count() + 1, self._last_invite or self._csv_last_invite()
+
+        if self._last_row <= 0:
+            # Lan dau sau ket noi: doc 1 lan cot A de xac dinh dung dong cuoi & STT lon nhat
+            col_a = self.ws.col_values(1)
+            self._last_row = max(1, len(col_a))
+            max_stt = 0
+            for v in col_a:
+                s = str(v).strip()
+                if s.isdigit():
+                    iv = int(s)
+                    if iv > max_stt:
+                        max_stt = iv
+            self._last_stt = max_stt
+            start = max(2, self._last_row - 25)
+            end = self._last_row + 5
+            tail = self.ws.get(f"A{start}:C{end}")
+            found_inv = ""
+            for row in reversed(tail):
+                if len(row) >= 3:
+                    cand = str(row[2] or "").strip().upper()
+                    if INVITE_CODE_RE.match(cand):
+                        found_inv = cand
+                        break
+            if found_inv:
+                self._last_invite = found_inv
+                self._last_invite_ts = time.monotonic()
+            return self._last_stt + 1, self._last_invite
+
+        # Cac lan sau: chi doc lat cat nho quanh _last_row de bat kip dong do may khac ghi
+        start = max(2, self._last_row - 15)
+        span = 85
+        for _ in range(3):
+            end = start + span - 1
+            tail = self.ws.get(f"A{start}:C{end}")
+            if not tail:
+                break
+            non_empty = len(tail)
+            self._last_row = max(self._last_row, start + non_empty - 1)
+            for row in tail:
+                if row:
+                    s = str(row[0] or "").strip()
+                    if s.isdigit():
+                        iv = int(s)
+                        if iv > self._last_stt:
+                            self._last_stt = iv
+                if len(row) >= 3:
+                    cand = str(row[2] or "").strip().upper()
+                    if INVITE_CODE_RE.match(cand):
+                        self._last_invite = cand
+                        self._last_invite_ts = time.monotonic()
+            if non_empty < span:
+                return self._last_stt + 1, self._last_invite
+            # May khac da ghi them >85 dong -> truot cua so xuong tiep
+            start = end + 1
+
+        # Fallback neu van chua cham day
+        col_a = self.ws.col_values(1)
+        self._last_row = max(1, len(col_a))
+        for v in col_a[-100:]:
+            s = str(v).strip()
+            if s.isdigit():
+                iv = int(s)
+                if iv > self._last_stt:
+                    self._last_stt = iv
+        return self._last_stt + 1, self._last_invite
+
+    @classmethod
+    def _extract_updated_row(cls, resp: object) -> int:
+        if not isinstance(resp, dict):
+            return 0
+        upd = resp.get("updates")
+        if not isinstance(upd, dict):
+            return 0
+        rng = str(upd.get("updatedRange") or "")
+        m = cls._UPDATED_ROW_RE.search(rng)
+        if not m:
+            return 0
+        try:
+            return int(m.group(2) or m.group(1) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def next_stt(self) -> int:
         """STT = so lon nhat dang co + 1 (khong dem dong, tranh trung khi xoa dong)."""
         if self.ws is None:
             return self._csv_count() + 1
         try:
-            values = self.ws.col_values(1)
-            numbers = []
-            for value in values:
-                value = str(value).strip()
-                if value.isdigit():
-                    numbers.append(int(value))
-            return (max(numbers) + 1) if numbers else 1
+            nxt, _ = self._sync_tail_locked()
+            return nxt
         except Exception:
             return self._csv_count() + 1
 
@@ -237,14 +329,14 @@ class SheetWriter:
     def last_invite_code(self) -> str:
         """Doc ma moi 6 ky tu gan nhat o cot C (ben tren hang sap ghi) tu Google Sheet / CSV."""
         with self.lock:
+            now_m = time.monotonic()
+            if self._last_invite and INVITE_CODE_RE.match(self._last_invite) and (now_m - self._last_invite_ts) < 3.0:
+                return self._last_invite
             if self.ws is not None:
                 try:
-                    values = self.ws.col_values(3)
-                    for val in reversed(values[1:]):
-                        cand = str(val or "").strip().upper()
-                        if INVITE_CODE_RE.match(cand):
-                            self._last_invite = cand
-                            return cand
+                    _, inv = self._sync_tail_locked()
+                    if inv and INVITE_CODE_RE.match(inv):
+                        return inv
                 except Exception:
                     pass
             if self._last_invite and INVITE_CODE_RE.match(self._last_invite):
@@ -262,8 +354,6 @@ class SheetWriter:
     ) -> None:
         with self.lock:
             clean_code = str(code or "").strip().upper()
-            if INVITE_CODE_RE.match(clean_code):
-                self._last_invite = clean_code
             st_low = str(status or "").strip().lower()
             is_ok = bool(st_low) and not (st_low.startswith("lỗi") or st_low.startswith("loi") or st_low.startswith("bỏ qua"))
             ok_stamp = time.strftime("OK-%d/%m/%Y %H:%M:%S") if is_ok else ""
@@ -281,7 +371,16 @@ class SheetWriter:
             )
             if self.ws is not None:
                 try:
-                    self.ws.append_row(row, value_input_option="USER_ENTERED")
+                    resp = self.ws.append_row(row, value_input_option="USER_ENTERED")
+                    upd_row = self._extract_updated_row(resp)
+                    if upd_row > 0:
+                        self._last_row = max(self._last_row, upd_row)
+                    elif self._last_row > 0:
+                        self._last_row += 1
+                    self._last_stt = max(self._last_stt, stt)
+                    if INVITE_CODE_RE.match(clean_code):
+                        self._last_invite = clean_code
+                        self._last_invite_ts = time.monotonic()
                     self.log(f"  + đã ghi Sheet dòng {stt}: {email} | {code} | {status}{extra}")
                 except Exception as exc:
                     self._connect()
@@ -289,12 +388,24 @@ class SheetWriter:
                         try:
                             stt = self.next_stt()
                             row = [stt, email, code, status, gmail, ok_stamp, ip_val, hub_val]
-                            self.ws.append_row(row, value_input_option="USER_ENTERED")
+                            resp = self.ws.append_row(row, value_input_option="USER_ENTERED")
+                            upd_row = self._extract_updated_row(resp)
+                            if upd_row > 0:
+                                self._last_row = max(self._last_row, upd_row)
+                            elif self._last_row > 0:
+                                self._last_row += 1
+                            self._last_stt = max(self._last_stt, stt)
+                            if INVITE_CODE_RE.match(clean_code):
+                                self._last_invite = clean_code
+                                self._last_invite_ts = time.monotonic()
                             self.log(f"  + đã ghi Sheet dòng {stt}: {email} | {code} | {status}{extra}")
                         except Exception as exc2:
                             self.log(f"  ! ghi Sheet lỗi ({exc2}), ghi CSV")
                     else:
                         self.log(f"  ! ghi Sheet lỗi ({exc}), ghi CSV")
+            elif INVITE_CODE_RE.match(clean_code):
+                self._last_invite = clean_code
+                self._last_invite_ts = time.monotonic()
             self._append_csv(row)
 
     def _append_csv(self, row: list) -> None:

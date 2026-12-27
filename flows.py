@@ -331,11 +331,20 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
     ):
         return "reg_blocked"
     try:
-        if page.locator('input[placeholder="Tên"]').count() > 0 and page.locator('[data-pel-click="login_birthday_continue_click"]').count() > 0:
+        if (
+            (page.locator('input[placeholder="Tên"]').count() > 0 or page.locator('input[placeholder="First name"]').count() > 0)
+            and page.locator('[data-pel-click="login_birthday_continue_click"]').count() > 0
+        ):
             return "birthday"
     except Exception:
         pass
-    if "ngày sinh của bạn là khi nào" in low or "hoàn tất quy trình tạo tài khoản" in low:
+    if (
+        "ngày sinh của bạn là khi nào" in low
+        or "what's your birthday" in low
+        or "when is your birthday" in low
+        or "hoàn tất quy trình tạo tài khoản" in low
+        or "finish creating your account" in low
+    ):
         try:
             if page.locator("select").count() >= 3:
                 return "birthday"
@@ -379,11 +388,34 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
         or "recovery codes" in low
     ):
         return "two_factor"
-    if "xác nhận bạn là người thật" in low:
+    if (
+        "xác nhận bạn là người thật" in low
+        or "confirm that you're human" in low
+        or "confirm you're human" in low
+        or "confirm you are human" in low
+        or "help us confirm it's you" in low
+    ):
         return "checkpoint"
-    if "xác nhận độ tuổi của bạn" in low:
+    if (
+        "xác nhận độ tuổi của bạn" in low
+        or "confirm your age" in low
+        or "verify your age" in low
+    ):
         return "age_gate"
-    if "hoàn tất quy trình tạo tài khoản" in low or "bắt đầu với muse" in low:
+    if (
+        "đồng ý với điều khoản và chính sách" in low
+        or "agree to terms and policies" in low
+        or ("đồng ý với tất cả" in low and "tôi đồng ý" in low)
+        or ("agree to all" in low and "i agree" in low)
+        or ("tôi đồng ý" in low and "dùng tài khoản khác" in low)
+    ):
+        return "terms_consent"
+    if (
+        "hoàn tất quy trình tạo tài khoản" in low
+        or "bắt đầu với muse" in low
+        or "get started with muse" in low
+        or "finish creating your account" in low
+    ):
         return "disclosure"
     if _is_meta_choice_text(low):
         return "meta_choice"
@@ -443,11 +475,84 @@ def handle_region_name_modal(page: Page, log: Log) -> bool:
         return False
 
 
+def handle_terms_consent(page: Page, log: Log) -> bool:
+    """Tu dong bat 'Dong y voi tat ca' -> bam 'Toi dong y' (man hinh dieu khoan khu vuc KR)."""
+    low = _body_lower(page)
+    if not (
+        "đồng ý với điều khoản và chính sách" in low
+        or "agree to terms and policies" in low
+        or "đồng ý với tất cả" in low
+        or "agree to all" in low
+        or ("tôi đồng ý" in low and "dùng tài khoản khác" in low)
+    ):
+        return False
+    agree_labels = ["Tôi đồng ý", "I agree", "Đồng ý", "Agree"]
+    try:
+        # 1) Thu gat nut master switch / checkbox dau tien ('Dong y voi tat ca')
+        toggles = page.locator('[role="switch"], input[type="checkbox"]')
+        cnt = toggles.count()
+        if cnt > 0:
+            first = toggles.first
+            try:
+                first.scroll_into_view_if_needed(timeout=3000)
+            except Exception:
+                pass
+            try:
+                first.click(force=True, timeout=5000)
+            except Exception:
+                try:
+                    first.evaluate("(el) => el.click()")
+                except Exception:
+                    pass
+            page.wait_for_timeout(450)
+        # 2) Neu nut 'Toi dong y' chua bat -> gat lan luot tat ca switch/checkbox chua bat
+        if not wait_enabled(page, agree_labels, timeout=2.0):
+            for idx in range(min(cnt, 12)):
+                el = toggles.nth(idx)
+                try:
+                    aria_chk = (el.get_attribute("aria-checked") or "").lower()
+                    is_chk = False
+                    if aria_chk == "true":
+                        is_chk = True
+                    elif aria_chk == "":
+                        try:
+                            is_chk = bool(el.is_checked())
+                        except Exception:
+                            is_chk = False
+                    if not is_chk:
+                        try:
+                            el.scroll_into_view_if_needed(timeout=2000)
+                        except Exception:
+                            pass
+                        try:
+                            el.click(force=True, timeout=4000)
+                        except Exception:
+                            el.evaluate("(n) => n.click()")
+                        page.wait_for_timeout(200)
+                except Exception:
+                    continue
+        # 3) Fallback click truc tiep text 'Dong y voi tat ca'
+        if not wait_enabled(page, agree_labels, timeout=2.0):
+            _click_label_any(page, ("Đồng ý với tất cả", "Agree to all"))
+            page.wait_for_timeout(450)
+        if not wait_enabled(page, agree_labels, timeout=5.0):
+            log("  ! nút 'Tôi đồng ý' chưa bật ở màn điều khoản khu vực")
+            return False
+        click_text(page, agree_labels, log, timeout=10_000)
+        log("  + đã đồng ý điều khoản và chính sách khu vực")
+        page.wait_for_timeout(1200)
+        return True
+    except Exception as exc:
+        log(f"  ! lỗi xử lý màn điều khoản khu vực: {exc}")
+        return False
+
+
 def wait_muse_stage(page: Page, log: Log, timeout: float = 180, skip_birthday: bool = False) -> str:
     deadline = time.time() + timeout
     last = ""
     welcome_since = 0.0
     refresh_tries = 0
+    terms_tries = 0
     while time.time() < deadline:
         low = _body_lower(page)
         stage = muse_stage(page, body_low=low)
@@ -456,6 +561,13 @@ def wait_muse_stage(page: Page, log: Log, timeout: float = 180, skip_birthday: b
             continue
         if stage == "name_modal":
             handle_region_name_modal(page, log)
+            continue
+        if stage == "terms_consent":
+            if terms_tries < 3:
+                terms_tries += 1
+                if handle_terms_consent(page, log):
+                    continue
+            page.wait_for_timeout(700)
             continue
         if stage == "verify_retry":
             if refresh_tries < 2:
@@ -505,18 +617,32 @@ def fill_birthday(page: Page, log: Log) -> tuple[str, str, tuple[int, int, int]]
     dob = random_dob()
     day, month, year = dob
     page.wait_for_timeout(random.randint(900, 1600))
-    has_name = page.locator('input[placeholder="Tên"]').count() > 0
+    has_name_vi = page.locator('input[placeholder="Tên"]').count() > 0
+    has_name_en = page.locator('input[placeholder="First name"]').count() > 0
+    has_name = has_name_vi or has_name_en
     if has_name:
-        type_into(page.get_by_label("Tên", exact=True), first, delay=random.randint(65, 115))
+        fn_loc = page.get_by_label("Tên", exact=True) if has_name_vi else page.get_by_label("First name", exact=True)
+        ln_loc = page.get_by_label("Họ", exact=True) if has_name_vi else page.get_by_label("Last name", exact=True)
+        type_into(fn_loc, first, delay=random.randint(65, 115))
         page.wait_for_timeout(random.randint(450, 900))
-        type_into(page.get_by_label("Họ", exact=True), last, delay=random.randint(65, 115))
+        type_into(ln_loc, last, delay=random.randint(65, 115))
         page.wait_for_timeout(random.randint(500, 1000))
     selects = page.locator("select")
     if selects.count() < 3:
         raise FlowError("Khong thay combobox ngay/thang/nam")
     selects.nth(0).select_option(label=str(day))
     page.wait_for_timeout(random.randint(450, 850))
-    selects.nth(1).select_option(label=month_label(month))
+    en_months = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    try:
+        selects.nth(1).select_option(label=month_label(month))
+    except Exception:
+        try:
+            selects.nth(1).select_option(label=en_months[month - 1])
+        except Exception:
+            selects.nth(1).select_option(value=str(month))
     page.wait_for_timeout(random.randint(450, 850))
     years = selects.nth(2).locator("option").all_inner_texts()
     if str(year) not in [y.strip() for y in years]:
@@ -533,10 +659,15 @@ def fill_birthday(page: Page, log: Log) -> tuple[str, str, tuple[int, int, int]]
 
 
 def read_invite_code(page: Page, log: Log) -> str:
-    wait_text(page, "Sao chép liên kết giới thiệu", 90)
+    wait_any_text(page, ["Sao chép liên kết giới thiệu", "Copy referral link", "Copy invite link"], 90)
     body = page.inner_text("body")
-    tail = body.split("Mời bạn bè")[-1] if "Mời bạn bè" in body else body
-    blocklist = {"MUSE", "TOKEN", "META", "LINK"}
+    if "Mời bạn bè" in body:
+        tail = body.split("Mời bạn bè")[-1]
+    elif "Invite friends" in body:
+        tail = body.split("Invite friends")[-1]
+    else:
+        tail = body
+    blocklist = {"MUSE", "TOKEN", "META", "LINK", "INVITE", "FRIEND"}
     for cand in re.findall(r"(?<![A-Za-z0-9])([A-Z0-9]{6})(?![A-Za-z0-9])", tail):
         if cand in blocklist:
             continue
@@ -683,11 +814,19 @@ def complete_muse_flow(
         stage = wait_muse_stage(page, log, timeout=240, skip_birthday=True)
         log(f"  + sau ho so: {stage}")
 
+    if stage == "terms_consent":
+        handle_terms_consent(page, log)
+        stage = wait_muse_stage(page, log, timeout=120, skip_birthday=True)
+        log(f"  + sau dieu khoan khu vuc: {stage}")
+
     if stage == "disclosure":
         for _ in range(14):
             stage = muse_stage(page)
             if stage == "chat":
                 break
+            if stage == "terms_consent":
+                handle_terms_consent(page, log)
+                continue
             try:
                 click_text(page, ["Tiếp tục", "Continue"], log, timeout=12_000)
             except FlowError:
@@ -708,26 +847,30 @@ def complete_muse_flow(
             for _ in range(30):
                 page.wait_for_timeout(800)
                 stage = muse_stage(page)
+                if stage == "terms_consent":
+                    handle_terms_consent(page, log)
+                    stage = muse_stage(page)
                 if stage == "name_modal":
                     handle_region_name_modal(page, log)
                     stage = muse_stage(page)
                 if stage == "chat":
                     break
 
+    handle_terms_consent(page, log)
     handle_region_name_modal(page, log)
     dismiss_popups(page, log)
 
-    if stage == "name_modal":
+    if stage in ("name_modal", "terms_consent"):
         stage = muse_stage(page)
 
     if stage != "chat":
         raise FlowError(f"Khong vao duoc khung chat Muse (dang o: {stage})")
 
     handle_region_name_modal(page, log)
-    if not page.locator('[aria-label="Mời"]').count():
-        wait_text(page, "Mời", 35)
+    if not (page.locator('[aria-label="Mời"]').count() or page.locator('[aria-label="Invite"]').count()):
+        wait_any_text(page, ["Mời", "Invite"], 35)
         handle_region_name_modal(page, log)
-    click_text(page, ["Mời"], log, timeout=45_000)
+    click_text(page, ["Mời", "Invite"], log, timeout=45_000)
     code = read_invite_code(page, log)
     log(f"  + ma moi: {code}")
     redeemed = False
@@ -1039,72 +1182,71 @@ def muse_signup(
     page.wait_for_timeout(350)
     inbox = muse_inbox(cfg, email, otp_mode)
 
-    if True:
-        since = mb.cursor(inbox)
-        reached_otp = False
-        for submit_try in range(3):
-            # Bao dam gia tri email van nam trong o truoc khi bam Tiep tuc (tranh React SSR reset ve rong)
+    since = mb.cursor(inbox)
+    reached_otp = False
+    for submit_try in range(3):
+        # Bao dam gia tri email van nam trong o truoc khi bam Tiep tuc (tranh React SSR reset ve rong)
+        try:
+            if field.count() > 0 and field.first.is_visible():
+                cur_val = field.first.input_value().strip().lower()
+                if cur_val != email.strip().lower():
+                    type_into(field.first, email)
+                    page.wait_for_timeout(450)
+        except Exception:
+            pass
+        try:
+            click_text(page, ["Tiếp tục", "Continue"], log, timeout=12_000)
+        except FlowError:
+            if submit_try < 2:
+                log("  ! nút Tiếp tục chưa bật, tải lại / gõ lại email")
+                if submit_try == 1:
+                    goto(page, cfg.muse_url, log)
+                    try:
+                        page.wait_for_load_state("load", timeout=12_000)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(900)
+                    if has_text(page, "Chào mừng bạn đến với Muse") or has_text(page, "Welcome to Muse"):
+                        click_text(page, ["Dùng email hoặc số di động", "Use email or phone"], log, timeout=15_000)
+                        page.wait_for_timeout(600)
+                    field = page.get_by_placeholder(MUSE_EMAIL_PLACEHOLDER)
+                    field.wait_for(state="visible", timeout=30_000)
+                type_into(field, email)
+                wait_enabled(page, ["Tiếp tục", "Continue"], 12)
+                continue
+            raise FlowError("Không bấm được nút Tiếp tục ở muse.ai")
+
+        wait_s = 10.0 if submit_try < 2 else 18.0
+        step_deadline = time.time() + wait_s
+        while time.time() < step_deadline:
+            low_s = _body_lower(page)
+            if "nhập mã" in low_s or "enter code" in low_s or "enter the code" in low_s:
+                reached_otp = True
+                break
+            if "không thể gửi mã" in low_s or "unable to send code" in low_s or "couldn't send code" in low_s:
+                raise FlowError("muse.ai từ chối gửi mã cho email này (bị giới hạn tần suất) - đổi gmail hoặc đợi")
+            if _has_cookie_text(low_s):
+                accept_meta_cookies(page, log)
+            page.wait_for_timeout(450)
+        if reached_otp:
+            break
+        # Chua sang o Nhap ma -> kiem tra xem React co xoa trang o email hoac chua gan onClick khong
+        if submit_try < 2:
+            dismiss_popups(page, log)
             try:
                 if field.count() > 0 and field.first.is_visible():
-                    cur_val = field.first.input_value().strip().lower()
-                    if cur_val != email.strip().lower():
-                        type_into(field.first, email)
-                        page.wait_for_timeout(450)
+                    log(f"  ! chưa sang ô Nhập mã (React nạp lại ô email) -> gõ lại & bấm Tiếp tục ({submit_try + 2}/3)")
+                    type_into(field.first, email)
+                    page.wait_for_timeout(600)
+                    continue
             except Exception:
                 pass
-            try:
-                click_text(page, ["Tiếp tục", "Continue"], log, timeout=12_000)
-            except FlowError:
-                if submit_try < 2:
-                    log("  ! nút Tiếp tục chưa bật, tải lại / gõ lại email")
-                    if submit_try == 1:
-                        goto(page, cfg.muse_url, log)
-                        try:
-                            page.wait_for_load_state("load", timeout=12_000)
-                        except Exception:
-                            pass
-                        page.wait_for_timeout(900)
-                        if has_text(page, "Chào mừng bạn đến với Muse") or has_text(page, "Welcome to Muse"):
-                            click_text(page, ["Dùng email hoặc số di động", "Use email or phone"], log, timeout=15_000)
-                            page.wait_for_timeout(600)
-                        field = page.get_by_placeholder(MUSE_EMAIL_PLACEHOLDER)
-                        field.wait_for(state="visible", timeout=30_000)
-                    type_into(field, email)
-                    wait_enabled(page, ["Tiếp tục", "Continue"], 12)
-                    continue
-                raise FlowError("Không bấm được nút Tiếp tục ở muse.ai")
-
-            wait_s = 10.0 if submit_try < 2 else 18.0
-            step_deadline = time.time() + wait_s
-            while time.time() < step_deadline:
-                low_s = _body_lower(page)
-                if "nhập mã" in low_s:
-                    reached_otp = True
-                    break
-                if "không thể gửi mã" in low_s:
-                    raise FlowError("muse.ai từ chối gửi mã cho email này (bị giới hạn tần suất) - đổi gmail hoặc đợi")
-                if _has_cookie_text(low_s):
-                    accept_meta_cookies(page, log)
-                page.wait_for_timeout(450)
-            if reached_otp:
-                break
-            # Chua sang o Nhap ma -> kiem tra xem React co xoa trang o email hoac chua gan onClick khong
-            if submit_try < 2:
-                dismiss_popups(page, log)
-                try:
-                    if field.count() > 0 and field.first.is_visible():
-                        log(f"  ! chưa sang ô Nhập mã (React nạp lại ô email) -> gõ lại & bấm Tiếp tục ({submit_try + 2}/3)")
-                        type_into(field.first, email)
-                        page.wait_for_timeout(600)
-                        continue
-                except Exception:
-                    pass
-        if not reached_otp:
-            if has_text(page, "không thể gửi mã"):
-                raise FlowError("muse.ai từ chối gửi mã cho email này (bị giới hạn tần suất) - đổi gmail hoặc đợi")
-            body = page.inner_text("body")[:220].replace("\n", " | ")
-            raise FlowError(f"muse.ai không hiện ô nhập mã ({body})")
-        code = mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
+    if not reached_otp:
+        if has_text(page, "không thể gửi mã"):
+            raise FlowError("muse.ai từ chối gửi mã cho email này (bị giới hạn tần suất) - đổi gmail hoặc đợi")
+        body = page.inner_text("body")[:220].replace("\n", " | ")
+        raise FlowError(f"muse.ai không hiện ô nhập mã ({body})")
+    code = mb.wait_code(inbox, since, cfg.mail_timeout_seconds, match=email)
     log(f"  + OTP Muse: {code}")
 
     stage = "otp"
@@ -1256,7 +1398,7 @@ def ensure_default(page: Page, alias: str, log: Log) -> None:
     checked = None
     try:
         checked = page.evaluate(
-            "(a) => { const r = document.querySelector(`input[type=radio][name=\\\"${a}\\\"]`); return r ? r.checked : null; }",
+            "(a) => { const esc = (window.CSS && CSS.escape) ? CSS.escape(a) : a.replace(/[\"\\\\]/g, '\\\\$&'); const r = document.querySelector(`input[type=radio][name=\"${esc}\"]`); return r ? r.checked : null; }",
             alias,
         )
     except Exception:

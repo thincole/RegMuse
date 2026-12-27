@@ -19,6 +19,8 @@ import requests as _std_requests
 Log = Callable[[str], None]
 
 _FILE_LOCK = threading.Lock()
+_JSON_CACHE: dict[str, tuple[int, int, list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
+_TXT_LABELS_CACHE: dict[str, tuple[int, int, set[str]]] = {}
 MUSE_DOMAINS = ("muse.ai", ".muse.ai")
 ESSENTIAL_COOKIES = ("hatch_sess", "hatch_gw", "hatch_vml", "hatch_native_auth_device")
 
@@ -299,7 +301,7 @@ def _atomic_write_json(path: str, payload: Any) -> None:
     fd, tmp_path = tempfile.mkstemp(prefix=".muse_tmp_", suffix=".json", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -307,6 +309,121 @@ def _atomic_write_json(path: str, payload: Any) -> None:
         except Exception:
             pass
         raise
+
+
+def _append_json_array_record(path: str, record: dict[str, Any]) -> bool:
+    """Noi nhanh 1 ban ghi vao cuoi mang JSON [...] (~4 KB) thay vi ghi lai toan bo file hang chuc MB."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        size = os.path.getsize(path)
+        if size < 2:
+            return False
+        tail_len = min(size, 256)
+        with open(path, "r+b") as fh:
+            fh.seek(size - tail_len)
+            tail = fh.read(tail_len)
+            rstripped = tail.rstrip(b" \t\r\n")
+            if not rstripped or rstripped[-1] != ord("]"):
+                return False
+            close_pos = (size - tail_len) + len(rstripped) - 1
+            before_close = rstripped[:-1].rstrip(b" \t\r\n")
+            if before_close:
+                is_empty_arr = (before_close[-1] == ord("[")) and (close_pos < 256)
+                if is_empty_arr:
+                    # Kiem tra chac chan truoc '[' khong con ky tu du lieu nao
+                    fh.seek(0)
+                    head = fh.read(close_pos).strip(b" \t\r\n")
+                    is_empty_arr = head == b"["
+            else:
+                # Truoc ']' toan khoang trang trong 256B cuoi -> doc lai an toan bang atomic write
+                return False
+            prefix = b"" if is_empty_arr else b",\n"
+            rec_bytes = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            chunk = prefix + rec_bytes + b"\n]\n"
+            fh.seek(close_pos)
+            fh.write(chunk)
+            fh.truncate()
+            fh.flush()
+        return True
+    except Exception:
+        return False
+
+
+def _file_sig(path: str) -> tuple[int, int]:
+    try:
+        st = os.stat(path)
+        return int(st.st_mtime_ns), int(st.st_size)
+    except OSError:
+        return 0, -1
+
+
+def _load_json_cached_locked(json_path: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    abs_p = os.path.abspath(json_path)
+    sig = _file_sig(abs_p)
+    cached = _JSON_CACHE.get(abs_p)
+    if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2], cached[3]
+    records: list[dict[str, Any]] = []
+    if os.path.isfile(abs_p):
+        try:
+            with open(abs_p, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, list):
+                records = [x for x in loaded if isinstance(x, dict)]
+        except Exception:
+            records = []
+    by_label: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        lbl = str(rec.get("label") or "").strip().lower()
+        if lbl:
+            by_label[lbl] = rec
+    _JSON_CACHE[abs_p] = (sig[0], sig[1], records, by_label)
+    return records, by_label
+
+
+def _update_txt_locked(txt_path: str, clean_label: str, line_out: str) -> None:
+    abs_t = os.path.abspath(txt_path)
+    os.makedirs(os.path.dirname(abs_t), exist_ok=True)
+    sig = _file_sig(abs_t)
+    cached = _TXT_LABELS_CACHE.get(abs_t)
+    if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+        labels = cached[2]
+    else:
+        labels = set()
+        if os.path.isfile(abs_t):
+            try:
+                with open(abs_t, "r", encoding="utf-8", errors="ignore") as fh:
+                    for raw in fh:
+                        ln = raw.strip()
+                        if ln and "|" in ln:
+                            labels.add(ln.split("|", 1)[0].strip().lower())
+            except Exception:
+                labels = set()
+
+    if clean_label not in labels:
+        # 99.9% truong hop acc moi -> append 1 dong (~2 KB), khong doc/ghi lai file hang chuc MB
+        with open(abs_t, "a", encoding="utf-8") as fh:
+            fh.write(line_out + "\n")
+        labels.add(clean_label)
+    else:
+        lines: list[str] = []
+        if os.path.isfile(abs_t):
+            try:
+                with open(abs_t, "r", encoding="utf-8", errors="ignore") as fh:
+                    lines = [ln.rstrip("\r\n") for ln in fh if ln.strip()]
+            except Exception:
+                lines = []
+        kept = [ln for ln in lines if not ln.lower().startswith(clean_label + "|")]
+        kept.append(line_out)
+        tmp_path = abs_t + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            for ln in kept:
+                fh.write(ln + "\n")
+        os.replace(tmp_path, abs_t)
+
+    new_sig = _file_sig(abs_t)
+    _TXT_LABELS_CACHE[abs_t] = (new_sig[0], new_sig[1], labels)
 
 
 def save_noise_account(
@@ -331,19 +448,9 @@ def save_noise_account(
     note = "Reg Muse Acc | " + " | ".join(note_parts) if note_parts else "Reg Muse Acc"
 
     with _FILE_LOCK:
-        records: list[dict[str, Any]] = []
-        if os.path.isfile(json_path):
-            try:
-                loaded = json.load(open(json_path, "r", encoding="utf-8"))
-                if isinstance(loaded, list):
-                    records = [x for x in loaded if isinstance(x, dict)]
-            except Exception:
-                records = []
-
-        existing = next(
-            (r for r in records if clean_label and str(r.get("label") or "").strip().lower() == clean_label),
-            None,
-        )
+        abs_json = os.path.abspath(json_path)
+        records, by_label = _load_json_cached_locked(abs_json)
+        existing = by_label.get(clean_label) if clean_label else None
         if existing is not None:
             existing["cookies"] = cookies
             existing["cookies_exp"] = cookies_exp
@@ -357,6 +464,7 @@ def save_noise_account(
             if invite:
                 existing["invite"] = invite
             record = existing
+            _atomic_write_json(abs_json, records)
         else:
             record = {
                 "id": uuid.uuid4().hex[:12],
@@ -382,22 +490,16 @@ def save_noise_account(
                 "invite": invite,
             }
             records.append(record)
+            if clean_label:
+                by_label[clean_label] = record
+            if not _append_json_array_record(abs_json, record):
+                _atomic_write_json(abs_json, records)
 
-        _atomic_write_json(json_path, records)
+        new_sig = _file_sig(abs_json)
+        _JSON_CACHE[abs_json] = (new_sig[0], new_sig[1], records, by_label)
 
         if txt_path:
-            os.makedirs(os.path.dirname(os.path.abspath(txt_path)), exist_ok=True)
-            lines: list[str] = []
-            if os.path.isfile(txt_path):
-                try:
-                    lines = [ln.rstrip("\r\n") for ln in open(txt_path, "r", encoding="utf-8", errors="ignore") if ln.strip()]
-                except Exception:
-                    lines = []
-            kept = [ln for ln in lines if not ln.lower().startswith(clean_label + "|")]
-            kept.append(f"{clean_label}|{invite}|{vm_id}|{cookie_hdr}")
-            with open(txt_path, "w", encoding="utf-8") as fh:
-                for ln in kept:
-                    fh.write(ln + "\n")
+            _update_txt_locked(txt_path, clean_label, f"{clean_label}|{invite}|{vm_id}|{cookie_hdr}")
 
     return record
 
