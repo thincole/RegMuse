@@ -402,6 +402,8 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
         or "verify your age" in low
     ):
         return "age_gate"
+    if _is_meta_choice_text(low):
+        return "meta_choice"
     if (
         "đồng ý với điều khoản và chính sách" in low
         or "agree to terms and policies" in low
@@ -417,8 +419,6 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
         or "finish creating your account" in low
     ):
         return "disclosure"
-    if _is_meta_choice_text(low):
-        return "meta_choice"
     if not low:
         return "unknown"
     if "nhập mã" in low:
@@ -478,6 +478,8 @@ def handle_region_name_modal(page: Page, log: Log) -> bool:
 def handle_terms_consent(page: Page, log: Log) -> bool:
     """Tu dong bat 'Dong y voi tat ca' -> bam 'Toi dong y' (man hinh dieu khoan khu vuc KR)."""
     low = _body_lower(page)
+    if _is_meta_choice_text(low):
+        return False
     if not (
         "đồng ý với điều khoản và chính sách" in low
         or "agree to terms and policies" in low
