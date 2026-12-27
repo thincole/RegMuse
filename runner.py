@@ -159,7 +159,9 @@ class Runner:
             lease_client = None
             vpn_db_url = (getattr(cfg, "vpn_db_url", "") or "https://db.aptm.io.vn").strip()
             vpn_db_key = (getattr(cfg, "vpn_db_api_key", "") or "shopee_secret_2026").strip()
-            if getattr(cfg, "wg_hub_lease", True) and ((vpn_db_url and vpn_db_key) or ((cfg.hub_url or "").strip() and (cfg.hub_api_key or "").strip())):
+            vpn_hub_url = (getattr(cfg, "vpn_hub_url", "") or "https://hub.aptm.io.vn").strip()
+            vpn_hub_key = (getattr(cfg, "vpn_hub_api_key", "") or "").strip()
+            if getattr(cfg, "wg_hub_lease", True) and ((vpn_db_url and vpn_db_key) or vpn_hub_url or ((cfg.hub_url or "").strip() and (cfg.hub_api_key or "").strip())):
                 lease_client = HubVpnLeaseClient(
                     hub_url=cfg.hub_url,
                     api_key=cfg.hub_api_key,
@@ -172,6 +174,8 @@ class Runner:
                     db_url=vpn_db_url,
                     db_api_key=vpn_db_key,
                     tool="reg_muse",
+                    fallback_hub_url=vpn_hub_url,
+                    fallback_hub_api_key=vpn_hub_key,
                 )
             self.wg_pool = WireGuardPool(
                 wg_source=cfg.abs(cfg.wg_dir),

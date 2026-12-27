@@ -18,6 +18,7 @@ Log = Callable[[str], None]
 DEFAULT_MASTER_DB_URL = "https://db.aptm.io.vn"
 DEFAULT_MASTER_DB_KEY = "shopee_secret_2026"
 DEFAULT_FALLBACK_HUB_URL = "https://hub.aptm.io.vn"
+DEFAULT_FALLBACK_HUB_KEY = "ThinAPTM"
 
 
 def default_client_id() -> str:
@@ -49,6 +50,7 @@ class HubVpnLeaseClient:
         db_api_key: str = DEFAULT_MASTER_DB_KEY,
         tool: str = "reg_muse",
         fallback_hub_url: str = DEFAULT_FALLBACK_HUB_URL,
+        fallback_hub_api_key: str = "",
     ) -> None:
         base = (hub_url or "").strip().rstrip("/")
         if base and not base.startswith(("http://", "https://")):
@@ -60,6 +62,7 @@ class HubVpnLeaseClient:
         if fb_base and not fb_base.startswith(("http://", "https://")):
             fb_base = "https://" + fb_base
         self.fallback_hub_base = fb_base if (fb_base and fb_base.lower() != base.lower()) else ""
+        self.fallback_hub_api_key = (fallback_hub_api_key or "").strip() or DEFAULT_FALLBACK_HUB_KEY
 
         db_base = (db_url or "").strip().rstrip("/")
         if db_base and not db_base.startswith(("http://", "https://")):
@@ -89,7 +92,7 @@ class HubVpnLeaseClient:
         return bool(
             (self.db_base and self.db_api_key)
             or (self.base and self.api_key)
-            or (self.fallback_hub_base and self.api_key)
+            or (self.fallback_hub_base and self.fallback_hub_api_key)
         )
 
     @property
@@ -99,7 +102,7 @@ class HubVpnLeaseClient:
             return self.db_base
         if self.base and self.api_key and now >= self._hub_missing_until.get(self.base, 0.0):
             return self.base
-        if self.fallback_hub_base and self.api_key and now >= self._hub_missing_until.get(self.fallback_hub_base, 0.0):
+        if self.fallback_hub_base and self.fallback_hub_api_key and now >= self._hub_missing_until.get(self.fallback_hub_base, 0.0):
             return self.fallback_hub_base
         return self.base or self.fallback_hub_base or self.db_base
 
@@ -121,24 +124,28 @@ class HubVpnLeaseClient:
                     "User-Agent": "RegMuse-VpnLease/2.0",
                 },
             ))
-        if self.api_key:
-            hdrs = self._headers()
-            for hub_url in (self.base, self.fallback_hub_base):
-                if hub_url and now >= self._hub_missing_until.get(hub_url, 0.0):
-                    out.append(("hub", hub_url, "/api/hub/vpn", hdrs))
+        if self.base and self.api_key and now >= self._hub_missing_until.get(self.base, 0.0):
+            out.append(("hub", self.base, "/api/hub/vpn", self._headers(self.api_key)))
+        if (
+            self.fallback_hub_base
+            and self.fallback_hub_api_key
+            and now >= self._hub_missing_until.get(self.fallback_hub_base, 0.0)
+        ):
+            out.append(("hub", self.fallback_hub_base, "/api/hub/vpn", self._headers(self.fallback_hub_api_key)))
         return out
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, api_key: str | None = None) -> dict[str, str]:
+        key = self.api_key if api_key is None else (api_key or "").strip()
         h = {
             "Content-Type": "application/json",
             "Accept": "application/json",
             "X-Client-Id": self.client_id,
             "User-Agent": "RegMuse-VpnLease/2.0",
         }
-        if self.api_key:
-            h["X-Hub-Key"] = self.api_key
-            h["X-Admin-Key"] = self.api_key
-            h["Authorization"] = f"Bearer {self.api_key}"
+        if key:
+            h["X-Hub-Key"] = key
+            h["X-Admin-Key"] = key
+            h["Authorization"] = f"Bearer {key}"
         return h
 
     def _warn_once_db_404(self) -> None:

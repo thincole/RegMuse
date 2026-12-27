@@ -481,6 +481,7 @@ class App:
         self.var_vpn_shuffle = tk.BooleanVar(value=False)
         self.var_wg_hub_lease = tk.BooleanVar(value=True)
         self.var_wg_client_id = tk.StringVar(value=default_client_id())
+        self.var_vpn_hub_key = tk.StringVar(value="")
         self.wg_file_vars: list[tuple[str, tk.BooleanVar]] = []
 
         vpn_head = ttk.Frame(vpn)
@@ -525,6 +526,16 @@ class App:
         ttk.Entry(hub_vpn_row, textvariable=self.var_wg_client_id, width=13).pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.btn_vpn_hub = ttk.Button(hub_vpn_row, text="Xem VPN Hub", width=12, command=self._check_vpn_hub)
         self.btn_vpn_hub.pack(side="right")
+
+        hub_vpn_key_row = ttk.Frame(vpn)
+        hub_vpn_key_row.grid(row=6, column=0, columnspan=3, sticky="we", pady=(3, 0))
+        ttk.Label(hub_vpn_key_row, text="Key Hub VPN (hub.aptm.io.vn):").pack(side="left")
+        ttk.Entry(hub_vpn_key_row, textvariable=self.var_vpn_hub_key, width=16, show="*").pack(side="left", padx=(6, 6))
+        ttk.Label(
+            hub_vpn_key_row,
+            text="(để trống = dùng key mặc định của hub.aptm.io.vn; hub2/hub3 giữ key riêng ở ô Key)",
+            foreground="#64748b",
+        ).pack(side="left")
         vpn.columnconfigure(1, weight=1)
 
         bar = ttk.Frame(outer)
@@ -963,6 +974,7 @@ class App:
         self.var_vpn_shuffle.set(bool(cfg.wg_shuffle))
         self.var_wg_hub_lease.set(bool(getattr(cfg, "wg_hub_lease", True)))
         self.var_wg_client_id.set((getattr(cfg, "wg_client_id", "") or "").strip() or default_client_id())
+        self.var_vpn_hub_key.set((getattr(cfg, "vpn_hub_api_key", "") or "").strip())
         self._on_otp_mode_change()
         self._load_vpn_server_list(saved_selection=cfg.wg_selected_files)
         self._load_gmail_list(saved_selection=cfg.selected_gmails, sync_accounts=False)
@@ -1024,6 +1036,7 @@ class App:
         cfg.wg_enabled = bool(self.var_wg_enabled.get())
         cfg.wg_hub_lease = bool(self.var_wg_hub_lease.get())
         cfg.wg_client_id = (self.var_wg_client_id.get() or "").strip() or default_client_id()
+        cfg.vpn_hub_api_key = (self.var_vpn_hub_key.get() or "").strip()
         cfg.wg_dir = self.var_wg_dir.get().strip() or "wg"
         cfg.wg_selected_files = self._get_selected_ovpn_files()
         cfg.wg_shuffle = bool(self.var_vpn_shuffle.get())
@@ -2498,6 +2511,8 @@ class App:
             db_url=getattr(cfg, "vpn_db_url", "https://db.aptm.io.vn"),
             db_api_key=getattr(cfg, "vpn_db_api_key", "shopee_secret_2026"),
             tool="reg_muse",
+            fallback_hub_url=getattr(cfg, "vpn_hub_url", "https://hub.aptm.io.vn"),
+            fallback_hub_api_key=getattr(cfg, "vpn_hub_api_key", ""),
         )
         if not client.enabled:
             self._settings_log("[VPN DB] ! Chưa cấu hình Master DB hoặc Hub URL/API Key.", level="err")

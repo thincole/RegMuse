@@ -84,6 +84,8 @@ DEFAULTS = {
     "wg_client_id": "",
     "vpn_db_url": "https://db.aptm.io.vn",
     "vpn_db_api_key": "shopee_secret_2026",
+    "vpn_hub_url": "https://hub.aptm.io.vn",
+    "vpn_hub_api_key": "",
     "wireproxy_exe": "bin/wireproxy.exe",
     "muse_url": "https://muse.ai/",
     "muse_http_signup": False,
@@ -168,6 +170,8 @@ class Config:
     wg_client_id: str = ""
     vpn_db_url: str = DEFAULTS["vpn_db_url"]
     vpn_db_api_key: str = DEFAULTS["vpn_db_api_key"]
+    vpn_hub_url: str = DEFAULTS["vpn_hub_url"]
+    vpn_hub_api_key: str = DEFAULTS["vpn_hub_api_key"]
     wireproxy_exe: str = DEFAULTS["wireproxy_exe"]
     muse_url: str = DEFAULTS["muse_url"]
     muse_http_signup: bool = DEFAULTS["muse_http_signup"]
