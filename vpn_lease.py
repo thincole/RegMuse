@@ -17,6 +17,7 @@ Log = Callable[[str], None]
 
 DEFAULT_MASTER_DB_URL = "https://db.aptm.io.vn"
 DEFAULT_MASTER_DB_KEY = "shopee_secret_2026"
+DEFAULT_FALLBACK_HUB_URL = "https://hub.aptm.io.vn"
 
 
 def default_client_id() -> str:
@@ -47,12 +48,18 @@ class HubVpnLeaseClient:
         db_url: str = DEFAULT_MASTER_DB_URL,
         db_api_key: str = DEFAULT_MASTER_DB_KEY,
         tool: str = "reg_muse",
+        fallback_hub_url: str = DEFAULT_FALLBACK_HUB_URL,
     ) -> None:
         base = (hub_url or "").strip().rstrip("/")
         if base and not base.startswith(("http://", "https://")):
             base = "https://" + base
         self.base = base
         self.api_key = (api_key or "").strip()
+
+        fb_base = (fallback_hub_url or "").strip().rstrip("/")
+        if fb_base and not fb_base.startswith(("http://", "https://")):
+            fb_base = "https://" + fb_base
+        self.fallback_hub_base = fb_base if (fb_base and fb_base.lower() != base.lower()) else ""
 
         db_base = (db_url or "").strip().rstrip("/")
         if db_base and not db_base.startswith(("http://", "https://")):
@@ -70,26 +77,37 @@ class HubVpnLeaseClient:
         self.timeout = max(3.0, float(timeout))
         self.log: Log = log or (lambda *_: None)
         self._lock = threading.Lock()
-        self._warned_missing_api = False
+        self._warned_missing_apis: set[str] = set()
         self._warned_db_404 = False
         self._db_missing_until = 0.0
+        self._hub_missing_until: dict[str, float] = {}
         self._warned_net_ts = 0.0
         self._warned_busy_ts = 0.0
 
     @property
     def enabled(self) -> bool:
-        return bool((self.db_base and self.db_api_key) or (self.base and self.api_key))
+        return bool(
+            (self.db_base and self.db_api_key)
+            or (self.base and self.api_key)
+            or (self.fallback_hub_base and self.api_key)
+        )
 
     @property
     def active_base(self) -> str:
-        if self.db_base and self.db_api_key and time.time() >= self._db_missing_until:
+        now = time.time()
+        if self.db_base and self.db_api_key and now >= self._db_missing_until:
             return self.db_base
-        return self.base or self.db_base
+        if self.base and self.api_key and now >= self._hub_missing_until.get(self.base, 0.0):
+            return self.base
+        if self.fallback_hub_base and self.api_key and now >= self._hub_missing_until.get(self.fallback_hub_base, 0.0):
+            return self.fallback_hub_base
+        return self.base or self.fallback_hub_base or self.db_base
 
     def _backends(self) -> list[tuple[str, str, str, dict[str, str]]]:
-        """Tra ve danh sach (kind, base_url, api_prefix, headers) theo thu tu uu tien: Master DB -> Hub."""
+        """Tra ve danh sach (kind, base_url, api_prefix, headers) theo thu tu uu tien: Master DB -> Hub -> Hub mac dinh."""
+        now = time.time()
         out: list[tuple[str, str, str, dict[str, str]]] = []
-        if self.db_base and self.db_api_key and time.time() >= self._db_missing_until:
+        if self.db_base and self.db_api_key and now >= self._db_missing_until:
             out.append((
                 "db",
                 self.db_base,
@@ -103,13 +121,11 @@ class HubVpnLeaseClient:
                     "User-Agent": "RegMuse-VpnLease/2.0",
                 },
             ))
-        if self.base and self.api_key:
-            out.append((
-                "hub",
-                self.base,
-                "/api/hub/vpn",
-                self._headers(),
-            ))
+        if self.api_key:
+            hdrs = self._headers()
+            for hub_url in (self.base, self.fallback_hub_base):
+                if hub_url and now >= self._hub_missing_until.get(hub_url, 0.0):
+                    out.append(("hub", hub_url, "/api/hub/vpn", hdrs))
         return out
 
     def _headers(self) -> dict[str, str]:
@@ -136,15 +152,19 @@ class HubVpnLeaseClient:
             "tạm dự phòng Hub/cục bộ. Hãy chạy patch_master_v2.bat trên Master Phone để đồng bộ cả 3 máy!"
         )
 
-    def _warn_once_404(self) -> None:
+    def _warn_once_404(self, hub_url: str = "") -> None:
+        target = hub_url or self.base
         with self._lock:
-            if self._warned_missing_api:
+            self._hub_missing_until[target] = time.time() + 180.0
+            if target in self._warned_missing_apis:
                 return
-            self._warned_missing_api = True
-        self.log(
-            f"[VPN HUB] Hub ({self.base}) chưa bật API /api/hub/vpn/* (HTTP 404) -> "
-            "tạm chạy chọn VPN cục bộ (vẫn giữ trần 6 VPN/máy)."
+            self._warned_missing_apis.add(target)
+        fb_note = (
+            f" -> tự dự phòng {self.fallback_hub_base}"
+            if (self.fallback_hub_base and target != self.fallback_hub_base)
+            else " -> tạm chạy chọn VPN cục bộ (vẫn giữ trần 6 VPN/máy)."
         )
+        self.log(f"[VPN HUB] Hub ({target}) chưa bật API /api/hub/vpn/* (HTTP 404){fb_note}")
 
     def _warn_net(self, msg: str) -> None:
         now = time.time()
@@ -210,7 +230,7 @@ class HubVpnLeaseClient:
                 if kind == "db":
                     self._warn_once_db_404()
                 else:
-                    self._warn_once_404()
+                    self._warn_once_404(b_url)
                 continue
             if resp.status_code in (401, 403):
                 self._warn_net(f"{tag} HTTP {resp.status_code} sai API Key")
@@ -270,7 +290,7 @@ class HubVpnLeaseClient:
                     if kind == "db":
                         self._warn_once_db_404()
                     else:
-                        self._warn_once_404()
+                        self._warn_once_404(b_url)
                     continue
                 if not resp.ok:
                     continue
@@ -317,8 +337,11 @@ class HubVpnLeaseClient:
                 )
                 if resp.ok:
                     return
-                if resp.status_code == 404 and kind == "db":
-                    self._warn_once_db_404()
+                if resp.status_code == 404:
+                    if kind == "db":
+                        self._warn_once_db_404()
+                    else:
+                        self._warn_once_404(b_url)
             except Exception:
                 continue
 
@@ -357,6 +380,8 @@ class HubVpnLeaseClient:
                     last_err = f"{b_url}{prefix}/status -> HTTP 404 (chưa cập nhật)"
                     if kind == "db":
                         self._warn_once_db_404()
+                    else:
+                        self._warn_once_404(b_url)
                     continue
                 if not resp.ok:
                     last_err = f"{b_url} trả lỗi HTTP {resp.status_code}: {resp.text[:120]}"
