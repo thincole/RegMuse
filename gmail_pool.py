@@ -425,7 +425,8 @@ class GmailPoolScheduler:
             w_cnt = self.welcome_hits.get(email, 0)
             t_cnt = self.otp_timeouts.get(email, 0)
             err_tag = "welcome_bounce" if is_welcome else "timeout OTP"
-            if prev_tier == 2 or wo_cur >= max_per_wave:
+            if prev_tier == 2 or wo_cur >= max_per_wave or (w_cnt >= 1 and t_cnt >= 1):
+                is_welcome_otp_stuck = (prev_tier != 2 and wo_cur < max_per_wave and w_cnt >= 1 and t_cnt >= 1)
                 is_repeat_t3 = prev_tier == 2 and wc_cur >= 2
                 self.welcome_hits[email] = 0
                 self.otp_timeouts[email] = 0
@@ -434,7 +435,11 @@ class GmailPoolScheduler:
                     email,
                     is_repeat=is_repeat_t3,
                     now_ts=now_done,
-                    reason_fmt=lambda h: f"cạn đợt ({tot_ok} acc, ngủ {h}h)",
+                    reason_fmt=(
+                        (lambda h: f"kẹt welcome+OTP ({w_cnt}W+{t_cnt}T, {tot_ok} acc, ngủ {h}h)")
+                        if is_welcome_otp_stuck
+                        else (lambda h: f"cạn đợt ({tot_ok} acc, ngủ {h}h)")
+                    ),
                     wakes=wc_cur,
                 )
                 if is_repeat_t3:
@@ -446,6 +451,11 @@ class GmailPoolScheduler:
                     log_msg = (
                         f"! [VẮT KIỆT Tầng 3] {email} thử hồi sức vẫn bị Meta chặn ({err_tag}, tổng {tot_ok} acc) "
                         f"-> ngủ {sleep_h}h (tự chạy lại lúc {wake_hm}); giữ trong file 72h"
+                    )
+                elif is_welcome_otp_stuck:
+                    log_msg = (
+                        f"! [VẮT KIỆT Tầng 3] {email} kẹt chuỗi {w_cnt} welcome + {t_cnt} timeout OTP "
+                        f"(đợt {wo_cur}/{max_per_wave}, tổng {tot_ok} acc) -> dừng lặp ngay, nghỉ {sleep_h}h (lúc {wake_hm}); giữ trong file 72h"
                     )
                 else:
                     log_msg = (
