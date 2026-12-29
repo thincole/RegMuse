@@ -344,10 +344,14 @@ class WireGuardPool:
     MAX_TUNNELS_PER_ACCOUNT = vpn_budget.MACHINE_MAX_PER_ACCOUNT
     MAX_CONCURRENT_TUNNELS = vpn_budget.MACHINE_MAX_VPNS
     MAX_CONCURRENT_STARTS = 4
+    MAX_REFS_PER_TUNNEL = 1
+    MAX_REFS_UNPROVEN_TUNNEL = 1
+    DEFAULT_TUNNEL_COOLDOWN_SECONDS = 90.0
     IDLE_ROTATE_SECONDS = 185.0
-    MAX_TUNNEL_USES = 20
+    MAX_TUNNEL_USES = 4
     MAX_GATE_HITS = 2
     ROTATE_PACE_SECONDS = 95.0
+    MAX_START_FAILS_BEFORE_BAN = 2
 
     def __init__(
         self,
@@ -361,6 +365,7 @@ class WireGuardPool:
         max_tunnels: int = MAX_CONCURRENT_TUNNELS,
         lease_client=None,
         on_ban: Callable[[str, str], None] | None = None,
+        tunnel_cooldown_sec: float | None = DEFAULT_TUNNEL_COOLDOWN_SECONDS,
     ) -> None:
         self.wg_source = wg_source
         self.wireproxy_pref = wireproxy_exe
@@ -371,6 +376,8 @@ class WireGuardPool:
         self.stop_event = stop_event
         self._requested_max_tunnels = max(1, min(int(max_tunnels or self.MAX_CONCURRENT_TUNNELS), self.MAX_CONCURRENT_TUNNELS))
         self.max_tunnels = self._requested_max_tunnels
+        raw_cd = self.DEFAULT_TUNNEL_COOLDOWN_SECONDS if tunnel_cooldown_sec is None else float(tunnel_cooldown_sec)
+        self.tunnel_cooldown_sec = max(0.0, min(raw_cd, 600.0))
         self.account_groups: list[str] = ["acc1"]
         self.lease_client = lease_client
         self.on_ban = on_ban
@@ -386,8 +393,12 @@ class WireGuardPool:
         self._checkpoint_hits: dict[str, int] = {}
         self._age_hits: dict[str, int] = {}
         self._ok_hits: dict[str, int] = {}
+        self._start_fails: dict[str, int] = {}
         self._banned: set[str] = set()
         self._last_used: dict[str, float] = {}
+        self._last_release_at: dict[str, float] = {}
+        self._last_rest_before_job: dict[str, float] = {}
+        self._tunnel_cooldown_until: dict[str, float] = {}
         self._last_rotation_at = 0.0
         self._poisoned: set[str] = set()
         self._starting: set[str] = set()
@@ -399,6 +410,7 @@ class WireGuardPool:
         self._consec_start_fails = 0
         self._cooldown_until = 0.0
         self._cooldown_logged_until = 0.0
+        self._pacing_log_ts = 0.0
         self._budget_owner = vpn_budget.make_owner_id("reg_muse", tag=f"p{id(self) & 0xFFFF:x}")
         self._budget_cache_ts = 0.0
         self._budget_cache_snap: dict | None = None
@@ -588,7 +600,14 @@ class WireGuardPool:
             if not names:
                 continue
             try:
-                _renewed, lost = self.lease_client.heartbeat(names, max_per_client=max(1, eff_max))
+                hub_client_cap = max(
+                    1,
+                    min(
+                        self.MAX_CONCURRENT_TUNNELS,
+                        int((_snap or {}).get("max_vpns") or self.MAX_CONCURRENT_TUNNELS),
+                    ),
+                )
+                _renewed, lost = self.lease_client.heartbeat(names, max_per_client=hub_client_cap)
             except Exception:
                 continue
             if lost:
@@ -657,6 +676,81 @@ class WireGuardPool:
                 "Vào account.protonvpn.com/downloads -> WireGuard -> tải các file server .conf bỏ vào thư mục wg/."
             )
 
+    def _is_cooling_locked(self, cp: str, now_t: float) -> bool:
+        return now_t < self._tunnel_cooldown_until.get(cp, 0.0)
+
+    def _next_ready_wait_locked(self, now_t: float) -> tuple[float, str, int, int]:
+        """Tra ve (wait_sec_som_nhat, ten_file, so_tunnel_dang_chay, so_tunnel_dang_nghi)."""
+        busy_cnt = 0
+        cool_cnt = 0
+        min_wait = 0.0
+        min_name = ""
+        for cp, t in self._tunnels.items():
+            if cp in self._banned or cp in self._poisoned or not t.is_alive():
+                continue
+            if self._refs.get(cp, 0) > 0:
+                busy_cnt += 1
+            else:
+                rem = self._tunnel_cooldown_until.get(cp, 0.0) - now_t
+                if rem > 0.0:
+                    cool_cnt += 1
+                    if min_wait <= 0.0 or rem < min_wait:
+                        min_wait = rem
+                        min_name = t.name
+        if min_wait <= 0.0:
+            for cp in self.files:
+                if cp in self._banned or cp in self._tunnels or cp in self._starting:
+                    continue
+                rem = self._tunnel_cooldown_until.get(cp, 0.0) - now_t
+                if rem > 0.0 and (min_wait <= 0.0 or rem < min_wait):
+                    min_wait = rem
+                    min_name = os.path.basename(cp)
+        return min_wait, min_name, busy_cnt, cool_cnt
+
+    def _pick_ready_idle_tunnel_locked(
+        self,
+        tried: set[str],
+        now_t: float,
+        prefer_avoid: set[str] | None = None,
+        skip_avoid_if_can_open_new: bool = False,
+    ) -> tuple[str, WireGuardTunnel | None]:
+        """Chon tunnel dang song, ranh (ref==0) va da het thoi gian nghi ha nhiet; uu tien khac IP vua dung & nghi lau nhat."""
+        avoid = prefer_avoid or set()
+        ready: list[tuple[int, str]] = []
+        n = len(self.files)
+        for offset in range(n):
+            idx = (self._cursor + offset) % n
+            cand = self.files[idx]
+            if cand in tried or cand in self._starting or cand in self._banned:
+                continue
+            if self._refs.get(cand, 0) != 0:
+                continue
+            existing = self._tunnels.get(cand)
+            if existing is None or not existing.is_alive() or cand in self._poisoned:
+                continue
+            if self._is_cooling_locked(cand, now_t):
+                continue
+            ready.append((idx, cand))
+        if not ready:
+            return "", None
+        non_avoid = [(idx, cp) for idx, cp in ready if cp not in avoid]
+        if skip_avoid_if_can_open_new and not non_avoid:
+            return "", None
+        pick_pool = non_avoid or ready
+        best_idx, best_cp = min(
+            pick_pool,
+            key=lambda item: (
+                self._last_release_at.get(item[1], self._last_used.get(item[1], 0.0)),
+                self._uses.get(item[1], 0),
+            ),
+        )
+        rested_s = max(0.0, now_t - self._last_release_at.get(best_cp, self._last_used.get(best_cp, now_t)))
+        self._cursor = (best_idx + 1) % n
+        self._refs[best_cp] = 1
+        self._last_used[best_cp] = now_t
+        self._last_rest_before_job[best_cp] = rested_s
+        return best_cp, self._tunnels[best_cp]
+
     def _select_candidate_locked(
         self,
         tried: set[str],
@@ -664,11 +758,13 @@ class WireGuardPool:
         eff_max: int | None = None,
         acct_caps: dict[str, int] | None = None,
         other_names: set[str] | None = None,
+        prefer_avoid: set[str] | None = None,
     ) -> tuple[str, WireGuardTunnel | None, list[WireGuardTunnel]]:
         """Chon file .conf toi uu duoi lock. Tra ve (conf_path, existing_tunnel_or_None, tunnels_to_evict)."""
         if not self.files:
             raise WGError("Không có file .conf WireGuard nào")
         n = len(self.files)
+        now_t = time.time()
         evict: list[WireGuardTunnel] = []
         cap_total = self.max_tunnels if eff_max is None else max(0, int(eff_max))
         caps_by_acct = acct_caps if acct_caps is not None else {ag: self.MAX_TUNNELS_PER_ACCOUNT for ag in (self.account_groups or ["acc1"])}
@@ -687,29 +783,32 @@ class WireGuardPool:
         # Ha bot tunnel thua neu tong VPN tren may vuot tran 6/may
         evict.extend(self._reconcile_budget_locked(cap_total, caps_by_acct))
 
-        # 1a) Uu tien tai dung nhanh tunnel da bat va dang ranh (ref == 0)
-        for offset in range(n):
-            idx = (self._cursor + offset) % n
-            cand = self.files[idx]
-            if cand in tried or cand in self._starting or cand in self._banned:
-                continue
-            if self._refs.get(cand, 0) == 0:
-                existing = self._tunnels.get(cand)
-                if existing is not None and existing.is_alive() and cand not in self._poisoned:
-                    self._cursor = (idx + 1) % n
-                    self._refs[cand] = 1
-                    self._last_used[cand] = time.time()
-                    return cand, existing, evict
-
-        # 1b) Neu cho phep mo tunnel moi cuc bo (hoac kiem tra evict tunnel idle qua 185s)
         live_slots = len(self._tunnels) + len(self._starting) + self._pending_hub_starts
         starting_slots = len(self._starting) + self._pending_hub_starts
+        can_open_more = bool(
+            allow_new_start
+            and cap_total > 0
+            and live_slots < cap_total
+            and starting_slots < self.MAX_CONCURRENT_STARTS
+        )
+
+        # 1a) Uu tien tai dung tunnel da bat, dang ranh (ref == 0) VA da nghi du cooldown
+        ready_cp, ready_t = self._pick_ready_idle_tunnel_locked(
+            tried,
+            now_t,
+            prefer_avoid=prefer_avoid,
+            skip_avoid_if_can_open_new=can_open_more,
+        )
+        if ready_t is not None:
+            return ready_cp, ready_t, evict
+
+        # 1b) Neu cho phep mo tunnel moi cuc bo (hoac kiem tra evict tunnel idle qua 185s)
         if cap_total > 0 and live_slots >= cap_total:
-            now_t = time.time()
+            idle_thresh = max(self.IDLE_ROTATE_SECONDS, self.tunnel_cooldown_sec)
             idle_confs = [
                 cp for cp, _t in self._tunnels.items()
                 if self._refs.get(cp, 0) <= 0
-                and (now_t - self._last_used.get(cp, 0.0)) >= self.IDLE_ROTATE_SECONDS
+                and (now_t - self._last_used.get(cp, 0.0)) >= idle_thresh
             ]
             if idle_confs:
                 oldest = min(idle_confs, key=lambda cp: self._last_used.get(cp, 0.0))
@@ -727,11 +826,14 @@ class WireGuardPool:
                 ag = vpn_account_group(cp)
                 acct_counts[ag] = acct_counts.get(ag, 0) + 1
             best_idx = -1
-            best_score: tuple[int, int] | None = None
+            best_score: tuple[int, int, int] | None = None
+            avoid = prefer_avoid or set()
             for offset in range(n):
                 idx = (self._cursor + offset) % n
                 cand = self.files[idx]
                 if cand in tried or cand in self._starting or cand in self._banned or cand in self._tunnels:
+                    continue
+                if self._is_cooling_locked(cand, now_t):
                     continue
                 if os.path.basename(cand).lower() in ext_names:
                     continue
@@ -739,7 +841,7 @@ class WireGuardPool:
                 ac = acct_counts.get(ag, 0)
                 if ac >= caps_by_acct.get(ag, 0):
                     continue
-                score = (ac, offset)
+                score = (1 if cand in avoid else 0, ac, offset)
                 if best_score is None or score < best_score:
                     best_score = score
                     best_idx = idx
@@ -749,8 +851,10 @@ class WireGuardPool:
                 self._starting.add(cand)
                 return cand, None, evict
 
-        # 2) Tat ca slot dang ban (VD 18 luong tren 4 tunnel)
-        #    -> Chia se tunnel dang song it luong dung nhat (KHONG bao gio mo trung PrivateKey!)
+        # 2) Fallback chon tunnel dang song neu da ranh va het cooldown (tuyet doi KHONG chia se song song / KHONG vuot cooldown!)
+        def _ref_cap_for(cp: str) -> int:
+            return self.MAX_REFS_PER_TUNNEL if self._ok_hits.get(cp, 0) > 0 else self.MAX_REFS_UNPROVEN_TUNNEL
+
         live_candidates = [
             cp for cp in self.files
             if cp not in tried
@@ -758,33 +862,56 @@ class WireGuardPool:
             and cp in self._tunnels
             and cp not in self._poisoned
             and self._tunnels[cp].is_alive()
+            and self._refs.get(cp, 0) < _ref_cap_for(cp)
+            and not self._is_cooling_locked(cp, now_t)
         ]
         if not live_candidates:
             live_candidates = [
                 cp for cp in self.files
-                if cp not in self._banned and cp in self._tunnels and cp not in self._poisoned and self._tunnels[cp].is_alive()
+                if cp not in self._banned
+                and cp in self._tunnels
+                and cp not in self._poisoned
+                and self._tunnels[cp].is_alive()
+                and self._refs.get(cp, 0) < _ref_cap_for(cp)
+                and not self._is_cooling_locked(cp, now_t)
             ]
         if live_candidates:
-            best = min(live_candidates, key=lambda cp: (self._refs.get(cp, 0), self._last_used.get(cp, 0.0)))
-            # Khi van con tunnel dang khoi dong de mo du cap_total -> khong don x2 vao 1 IP dang ban
+            avoid = prefer_avoid or set()
+            best = min(
+                live_candidates,
+                key=lambda cp: (
+                    1 if cp in avoid else 0,
+                    self._refs.get(cp, 0),
+                    self._last_release_at.get(cp, self._last_used.get(cp, 0.0)),
+                ),
+            )
             if (
                 (self._starting or self._pending_hub_starts)
                 and len(self._tunnels) < min(n, cap_total)
                 and self._refs.get(best, 0) >= 1
             ):
                 return "", None, evict
-            # Neu cac tunnel khac van dang bat tay (_starting/_pending) ma tunnel nay da co >=2 luong -> cho vai giay chia deu
-            if (self._starting or self._pending_hub_starts) and self._refs.get(best, 0) >= 2:
-                return "", None, evict
+            rested_s = max(0.0, now_t - self._last_release_at.get(best, self._last_used.get(best, now_t)))
             self._refs[best] = self._refs.get(best, 0) + 1
-            self._last_used[best] = time.time()
+            self._last_used[best] = now_t
+            self._last_rest_before_job[best] = rested_s
             return best, self._tunnels[best], evict
 
-        # 3) Co file dang start hoac tat ca tunnel dang cho dong (poisoned/ref>0) hoac may da day 6/6 VPN -> cho ngan
-        if cap_total <= 0 or self._starting or self._pending_hub_starts or len(self._tunnels) >= min(n, cap_total):
+        # 3) Co file dang start / tat ca tunnel dang ban hoac nghi ha nhiet / may da day slot -> cho ngan
+        has_busy_or_cooling = any(
+            self._refs.get(cp, 0) > 0 or self._is_cooling_locked(cp, now_t)
+            for cp in self._tunnels
+        )
+        if (
+            cap_total <= 0
+            or self._starting
+            or self._pending_hub_starts
+            or len(self._tunnels) >= min(n, cap_total)
+            or has_busy_or_cooling
+        ):
             return "", None, evict
 
-        # 4) Fallback cuoi (chi khi allow_new_start=True va con slot trong han muc 6 VPN/may + han muc tung acc)
+        # 4) Fallback cuoi (chi khi allow_new_start=True, khong bi ban, da het cooldown va con slot trong han muc)
         if allow_new_start and live_slots < cap_total and starting_slots < self.MAX_CONCURRENT_STARTS:
             acct_counts = {}
             for cp in list(self._tunnels.keys()) + list(self._starting):
@@ -794,6 +921,8 @@ class WireGuardPool:
                 idx = (self._cursor + offset) % n
                 cand = self.files[idx]
                 ag = vpn_account_group(cand)
+                if cand in self._banned or self._is_cooling_locked(cand, now_t):
+                    continue
                 if os.path.basename(cand).lower() in ext_names:
                     continue
                 if cand not in self._tunnels and cand not in self._starting and acct_counts.get(ag, 0) < caps_by_acct.get(ag, 0):
@@ -812,12 +941,18 @@ class WireGuardPool:
         if evict:
             self._sync_budget_slots()
 
-    def acquire(self, max_tries: int | None = None, exclude: set[str] | None = None) -> WireGuardTunnel:
+    def acquire(
+        self,
+        max_tries: int | None = None,
+        exclude: set[str] | None = None,
+        prefer_avoid: set[str] | None = None,
+    ) -> WireGuardTunnel:
         if not self.exe_path or not self.files:
             self.validate()
         limit = max_tries if max_tries is not None else min(len(self.files), 4)
         limit = max(1, limit)
         tried: set[str] = set(exclude or ())
+        avoid_set: set[str] = set(prefer_avoid or ())
         last_err: Exception | None = None
 
         attempts = 0
@@ -828,12 +963,16 @@ class WireGuardPool:
             conf_path = ""
             existing: WireGuardTunnel | None = None
             ref_now = 0
+            reuse_uses = 0
+            reuse_ok = 0
+            reuse_rested = 0.0
             need_hub_lease = False
             eligible_map: dict[str, str] = {}
 
             eff_max, acct_caps, b_snap = self._get_budget_limits()
             other_names = {str(x).strip().lower() for x in (b_snap.get("other_tunnel_names") or []) if str(x).strip()}
             budget_wait_msg = ""
+            pacing_wait_msg = ""
 
             with self._cond:
                 self._ensure_heartbeat_started_locked()
@@ -870,28 +1009,31 @@ class WireGuardPool:
                             evict.append(t)
                     evict.extend(self._reconcile_budget_locked(eff_max, acct_caps))
 
-                    for offset in range(len(self.files)):
-                        idx = (self._cursor + offset) % len(self.files)
-                        cand = self.files[idx]
-                        if cand in tried or cand in self._starting or cand in self._banned:
-                            continue
-                        if self._refs.get(cand, 0) == 0:
-                            ex = self._tunnels.get(cand)
-                            if ex is not None and ex.is_alive() and cand not in self._poisoned:
-                                self._cursor = (idx + 1) % len(self.files)
-                                self._refs[cand] = 1
-                                self._last_used[cand] = now_t
-                                conf_path, existing, ref_now = cand, ex, 1
-                                break
+                    live_slots_pre = len(self._tunnels) + len(self._starting) + self._pending_hub_starts
+                    starting_slots_pre = len(self._starting) + self._pending_hub_starts
+                    can_open_hub = live_slots_pre < eff_max and starting_slots_pre < self.MAX_CONCURRENT_STARTS
+
+                    ready_cp, ready_t = self._pick_ready_idle_tunnel_locked(
+                        tried,
+                        now_t,
+                        prefer_avoid=avoid_set,
+                        skip_avoid_if_can_open_new=can_open_hub,
+                    )
+                    if ready_t is not None:
+                        conf_path, existing, ref_now = ready_cp, ready_t, 1
+                        reuse_uses = self._uses.get(conf_path, 0)
+                        reuse_ok = self._ok_hits.get(conf_path, 0)
+                        reuse_rested = self._last_rest_before_job.get(conf_path, 0.0)
 
                     if existing is None:
                         live_slots = len(self._tunnels) + len(self._starting) + self._pending_hub_starts
                         starting_slots = len(self._starting) + self._pending_hub_starts
                         if live_slots >= eff_max:
+                            idle_thresh = max(self.IDLE_ROTATE_SECONDS, self.tunnel_cooldown_sec)
                             idle_confs = [
                                 cp for cp, _t in self._tunnels.items()
                                 if self._refs.get(cp, 0) <= 0
-                                and (now_t - self._last_used.get(cp, 0.0)) >= self.IDLE_ROTATE_SECONDS
+                                and (now_t - self._last_used.get(cp, 0.0)) >= idle_thresh
                             ]
                             if idle_confs:
                                 oldest = min(idle_confs, key=lambda cp: self._last_used.get(cp, 0.0))
@@ -915,7 +1057,13 @@ class WireGuardPool:
                                 bn = os.path.basename(cp).lower()
                                 if bn in other_names:
                                     continue
-                                if cp not in tried and cp not in self._banned and cp not in self._tunnels and cp not in self._starting:
+                                if (
+                                    cp not in tried
+                                    and cp not in self._banned
+                                    and cp not in self._tunnels
+                                    and cp not in self._starting
+                                    and not self._is_cooling_locked(cp, now_t)
+                                ):
                                     eligible_map[bn] = cp
                             if not eligible_map:
                                 for cp in self.files:
@@ -925,7 +1073,12 @@ class WireGuardPool:
                                     bn = os.path.basename(cp).lower()
                                     if bn in other_names:
                                         continue
-                                    if cp not in self._tunnels and cp not in self._starting:
+                                    if (
+                                        cp not in self._banned
+                                        and cp not in self._tunnels
+                                        and cp not in self._starting
+                                        and not self._is_cooling_locked(cp, now_t)
+                                    ):
                                         eligible_map[bn] = cp
                             if eligible_map:
                                 self._pending_hub_starts += 1
@@ -938,14 +1091,33 @@ class WireGuardPool:
                                 eff_max=eff_max,
                                 acct_caps=acct_caps,
                                 other_names=other_names,
+                                prefer_avoid=avoid_set,
                             )
                             evict.extend(evict2)
                             if not conf_path and existing is None:
                                 if not evict:
-                                    self._cond.wait(timeout=0.5)
-                                    continue
+                                    if (now_t - self._pacing_log_ts) >= 30.0:
+                                        w_cd, w_nm, busy_c, cool_c = self._next_ready_wait_locked(now_t)
+                                        if w_cd > 1.0:
+                                            self._pacing_log_ts = now_t
+                                            pacing_wait_msg = (
+                                                f"[WG Pacing] {busy_c} VPN đang chạy, {cool_c} VPN đang nghỉ hạ nhiệt "
+                                                f"(mở sớm nhất sau {int(round(w_cd))}s: {w_nm}) -> giữ luồng chờ, không dồn IP"
+                                            )
+                                        elif busy_c > 0:
+                                            self._pacing_log_ts = now_t
+                                            pacing_wait_msg = (
+                                                f"[WG Pacing] Đủ {busy_c}/{eff_max} VPN đang chạy (tối đa 1 acc/VPN) -> giữ luồng chờ trống IP"
+                                            )
+                                    if not pacing_wait_msg:
+                                        self._cond.wait(timeout=0.5)
+                                        continue
                             else:
                                 ref_now = self._refs.get(conf_path, 1) if existing is not None else 0
+                                if existing is not None:
+                                    reuse_uses = self._uses.get(conf_path, 0)
+                                    reuse_ok = self._ok_hits.get(conf_path, 0)
+                                    reuse_rested = self._last_rest_before_job.get(conf_path, 0.0)
                 elif eff_max > 0:
                     allow_local = not self._hub_lease_enabled()
                     conf_path, existing, evict2 = self._select_candidate_locked(
@@ -954,17 +1126,41 @@ class WireGuardPool:
                         eff_max=eff_max,
                         acct_caps=acct_caps,
                         other_names=other_names,
+                        prefer_avoid=avoid_set,
                     )
                     evict.extend(evict2)
                     if not conf_path and existing is None:
                         if not evict:
-                            self._cond.wait(timeout=0.5)
-                            continue
+                            if (now_t - self._pacing_log_ts) >= 30.0:
+                                w_cd, w_nm, busy_c, cool_c = self._next_ready_wait_locked(now_t)
+                                if w_cd > 1.0:
+                                    self._pacing_log_ts = now_t
+                                    pacing_wait_msg = (
+                                        f"[WG Pacing] {busy_c} VPN đang chạy, {cool_c} VPN đang nghỉ hạ nhiệt "
+                                        f"(mở sớm nhất sau {int(round(w_cd))}s: {w_nm}) -> giữ luồng chờ, không dồn IP"
+                                    )
+                                elif busy_c > 0:
+                                    self._pacing_log_ts = now_t
+                                    pacing_wait_msg = (
+                                        f"[WG Pacing] Đủ {busy_c}/{eff_max} VPN đang chạy (tối đa 1 acc/VPN) -> giữ luồng chờ trống IP"
+                                    )
+                            if not pacing_wait_msg:
+                                self._cond.wait(timeout=0.5)
+                                continue
                     else:
                         ref_now = self._refs.get(conf_path, 1) if existing is not None else 0
+                        if existing is not None:
+                            reuse_uses = self._uses.get(conf_path, 0)
+                            reuse_ok = self._ok_hits.get(conf_path, 0)
+                            reuse_rested = self._last_rest_before_job.get(conf_path, 0.0)
 
             if budget_wait_msg:
                 self.log(budget_wait_msg)
+            if pacing_wait_msg:
+                self.log(pacing_wait_msg)
+                with self._cond:
+                    self._cond.wait(timeout=0.5)
+                continue
             if evict:
                 self._evict_tunnels(evict, reason="evicted")
             if eff_max <= 0 and existing is None and not need_hub_lease:
@@ -972,15 +1168,29 @@ class WireGuardPool:
                 continue
 
             if existing is not None:
-                tag = f"dùng chung x{ref_now}" if ref_now > 1 else "tái dùng nhanh"
+                if ref_now > 1:
+                    tag = f"dùng chung x{ref_now}"
+                elif self.tunnel_cooldown_sec > 0:
+                    tag = f"sau nghỉ {int(round(reuse_rested))}s, lượt #{reuse_uses + 1}/{self.MAX_TUNNEL_USES}, OK={reuse_ok}"
+                else:
+                    tag = f"tái dùng nhanh, lượt #{reuse_uses + 1}/{self.MAX_TUNNEL_USES}, OK={reuse_ok}"
                 self.log(f"WG OK ({tag}): {existing.name} -> IP {existing.exit_ip} (local :{existing.port})")
                 return existing
 
             if need_hub_lease:
+                # Hub dem gop ca MuseAI + Reg MuseAcc theo cung client_id -> gui tran tong cua may (6),
+                # con han muc rieng cua Reg (eff_max = 6 - MuseAI) da duoc khong che o local roi (tranh tru kep!).
+                hub_client_cap = max(
+                    1,
+                    min(
+                        self.MAX_CONCURRENT_TUNNELS,
+                        int((b_snap or {}).get("max_vpns") or self.MAX_CONCURRENT_TUNNELS),
+                    ),
+                )
                 chosen_name, st, wait_sec = self.lease_client.lease(
                     list(eligible_map.keys()),
                     shuffle=self.shuffle,
-                    max_per_client=max(1, eff_max),
+                    max_per_client=hub_client_cap,
                 )
                 evict_fb: list[WireGuardTunnel] = []
                 cancel_lease_name = ""
@@ -1000,7 +1210,7 @@ class WireGuardPool:
                                 cancel_lease_name = chosen_name
                         self._cond.notify_all()
                     elif st == "busy":
-                        # Hub da du slot toan he thong hoac tat ca file dang cooldown -> chia se tunnel san co neu co, hoac cho ngan
+                        # Hub da du slot toan he thong hoac tat ca file dang cooldown -> cho ngan (khong chia se de IP!)
                         self._hub_busy_until = time.time() + min(max(wait_sec, 2), 6)
                         has_live = bool(self._tunnels)
                         self._cond.notify_all()
@@ -1019,8 +1229,13 @@ class WireGuardPool:
                             eff_max=eff_max,
                             acct_caps=acct_caps,
                             other_names=other_names,
+                            prefer_avoid=avoid_set,
                         )
                         ref_now = self._refs.get(conf_path, 1) if existing is not None else 0
+                        if existing is not None:
+                            reuse_uses = self._uses.get(conf_path, 0)
+                            reuse_ok = self._ok_hits.get(conf_path, 0)
+                            reuse_rested = self._last_rest_before_job.get(conf_path, 0.0)
                         self._cond.notify_all()
                 if cancel_lease_name:
                     try:
@@ -1030,7 +1245,12 @@ class WireGuardPool:
                 if evict_fb:
                     self._evict_tunnels(evict_fb, reason="evicted")
                 if existing is not None:
-                    tag = f"dùng chung x{ref_now}" if ref_now > 1 else "tái dùng nhanh"
+                    if ref_now > 1:
+                        tag = f"dùng chung x{ref_now}"
+                    elif self.tunnel_cooldown_sec > 0:
+                        tag = f"sau nghỉ {int(round(reuse_rested))}s, lượt #{reuse_uses + 1}/{self.MAX_TUNNEL_USES}, OK={reuse_ok}"
+                    else:
+                        tag = f"tái dùng nhanh, lượt #{reuse_uses + 1}/{self.MAX_TUNNEL_USES}, OK={reuse_ok}"
                     self.log(f"WG OK ({tag}): {existing.name} -> IP {existing.exit_ip} (local :{existing.port})")
                     return existing
                 if not conf_path:
@@ -1054,21 +1274,33 @@ class WireGuardPool:
                     self._refs[conf_path] = 1
                     self._uses[conf_path] = 0
                     self._gate_hits[conf_path] = 0
+                    self._start_fails[conf_path] = 0
                     self._last_used[conf_path] = time.time()
+                    self._last_rest_before_job[conf_path] = 0.0
                     self._consec_start_fails = 0
                     self._cooldown_until = 0.0
                     self._ensure_heartbeat_started_locked()
                     self._cond.notify_all()
                 self._sync_budget_slots()
-                self.log(f"WG OK: {tunnel.name} -> IP {exit_ip} (local :{tunnel.port})")
+                self.log(f"WG OK (mới, lượt #1/{self.MAX_TUNNEL_USES}): {tunnel.name} -> IP {exit_ip} (local :{tunnel.port})")
                 return tunnel
             except WGError as exc:
                 last_err = exc
                 cooldown_msg = ""
+                start_ban_msg = ""
                 with self._cond:
                     self._starting.discard(conf_path)
                     self._starting_tunnels.pop(conf_path, None)
                     self._consec_start_fails += 1
+                    sf_cnt = self._start_fails.get(conf_path, 0) + 1
+                    self._start_fails[conf_path] = sf_cnt
+                    if (
+                        sf_cnt >= self.MAX_START_FAILS_BEFORE_BAN
+                        and self._ok_hits.get(conf_path, 0) == 0
+                        and (len(self.files) - len(self._banned)) > self.max_tunnels
+                    ):
+                        self._banned.add(conf_path)
+                        start_ban_msg = f"WG cách ly cả phiên (lỗi kết nối {sf_cnt} lần / 0 OK): {tunnel.name}"
                     if self._consec_start_fails >= 4 and not self._tunnels:
                         step = 1 + (self._consec_start_fails - 4) // 4
                         wait_s = min(45.0 * step, 120.0)
@@ -1085,6 +1317,8 @@ class WireGuardPool:
                 self._sync_budget_slots()
                 self._release_hub_lease(conf_path, cooldown_sec=30, reason="start_failed")
                 self.log(f"WG lỗi ({attempts}/{limit}): {exc}")
+                if start_ban_msg:
+                    self.log(start_ban_msg)
                 if cooldown_msg:
                     self.log(cooldown_msg)
             except BaseException:
@@ -1111,6 +1345,8 @@ class WireGuardPool:
             return
         to_stop: WireGuardTunnel | None = None
         banned_msg = ""
+        rotate_msg = ""
+        rest_msg = ""
         ban_persist_name = ""
         ban_persist_reason = ""
         eff_max, acct_caps, _b_snap = self._get_budget_limits()
@@ -1122,34 +1358,40 @@ class WireGuardPool:
                 new_ref = max(0, self._refs.get(cp, 1) - 1)
                 self._refs[cp] = new_ref
                 self._last_used[cp] = now_t
-                self._uses[cp] = self._uses.get(cp, 0) + 1
+                self._last_release_at[cp] = now_t
+                uses_now = self._uses.get(cp, 0) + 1
+                self._uses[cp] = uses_now
+                if self.tunnel_cooldown_sec > 0.0:
+                    self._tunnel_cooldown_until[cp] = now_t + self.tunnel_cooldown_sec
                 if succeeded:
                     self._ok_hits[cp] = self._ok_hits.get(cp, 0) + 1
                 ok_cnt = self._ok_hits.get(cp, 0)
+                rest_before = self._last_rest_before_job.get(cp, 0.0)
+                rest_txt = f"nghỉ trước={int(round(rest_before))}s" if uses_now > 1 else "lượt đầu"
                 if age_gate:
                     self._age_hits[cp] = self._age_hits.get(cp, 0) + 1
                     # Dinh age_gate -> LOAI NGAY lap tuc khoi phien (va bo tich vinh vien neu 0 OK)
                     self._poisoned.add(cp)
                     if len(self.files) - len(self._banned) > self.max_tunnels:
                         self._banned.add(cp)
-                        banned_msg = f"WG LOẠI NGAY (age_gate): {tunnel.name} (OK phiên={ok_cnt}) -> ngắt & đổi IP khác"
+                        banned_msg = f"WG LOẠI NGAY (age_gate): {tunnel.name} (IP={tunnel.exit_ip}, OK phiên={ok_cnt}) -> ngắt & đổi IP khác"
                         if ok_cnt == 0:
                             ban_persist_name = tunnel.name.lower()
                             ban_persist_reason = "age_gate"
                     else:
-                        banned_msg = f"WG dính age_gate: {tunnel.name} -> ngắt & xoay IP khác"
+                        banned_msg = f"WG dính age_gate: {tunnel.name} ({tunnel.exit_ip}) -> ngắt & xoay IP khác"
                 if waitlist_hit:
                     # Dinh danh sach cho (chan vung quoc gia) -> ngat ngay va bo tich vinh vien neu 0 OK
                     self._poisoned.add(cp)
                     if not banned_msg:
                         if len(self.files) - len(self._banned) > self.max_tunnels:
                             self._banned.add(cp)
-                            banned_msg = f"WG LOẠI NGAY (waitlist/chặn vùng): {tunnel.name} (OK phiên={ok_cnt}) -> ngắt & đổi IP khác"
+                            banned_msg = f"WG LOẠI NGAY (waitlist/chặn vùng): {tunnel.name} (IP={tunnel.exit_ip}, OK phiên={ok_cnt}) -> ngắt & đổi IP khác"
                             if ok_cnt == 0:
                                 ban_persist_name = tunnel.name.lower()
                                 ban_persist_reason = "waitlist"
                         else:
-                            banned_msg = f"WG dính waitlist: {tunnel.name} -> ngắt & xoay IP khác"
+                            banned_msg = f"WG dính waitlist: {tunnel.name} ({tunnel.exit_ip}) -> ngắt & xoay IP khác"
                 if checkpoint_hit:
                     self._checkpoint_hits[cp] = self._checkpoint_hits.get(cp, 0) + 1
                     cp_cnt = self._checkpoint_hits[cp]
@@ -1159,12 +1401,12 @@ class WireGuardPool:
                         if (ok_cnt == 0 or cp_cnt >= 2) and (len(self.files) - len(self._banned) > self.max_tunnels):
                             self._banned.add(cp)
                             banned_msg = (
-                                f"WG CÁCH LY NGAY (checkpoint #{cp_cnt}, OK phiên={ok_cnt}): "
+                                f"WG CÁCH LY NGAY (checkpoint #{cp_cnt}, dùng={uses_now}, OK phiên={ok_cnt}, {rest_txt}, IP={tunnel.exit_ip}): "
                                 f"{tunnel.name} -> ngắt & đổi IP khác (bảo vệ Gmail)"
                             )
                         else:
                             banned_msg = (
-                                f"WG dính checkpoint #{cp_cnt} ({tunnel.name}, OK phiên={ok_cnt}) "
+                                f"WG dính checkpoint #{cp_cnt} ({tunnel.name}, IP={tunnel.exit_ip}, dùng={uses_now}, OK phiên={ok_cnt}, {rest_txt}) "
                                 "-> ngắt tunnel ngay & xoay IP khác"
                             )
                 if gate_hit:
@@ -1185,12 +1427,17 @@ class WireGuardPool:
                     self._poisoned.add(cp)
                 elif (
                     len(self.files) > self.max_tunnels
-                    and (self._uses[cp] >= self.MAX_TUNNEL_USES or self._gate_hits.get(cp, 0) >= self.MAX_GATE_HITS)
+                    and (uses_now >= self.MAX_TUNNEL_USES or self._gate_hits.get(cp, 0) >= self.MAX_GATE_HITS)
                     and (now_t - self._last_rotation_at) >= self.ROTATE_PACE_SECONDS
                 ):
                     # Xoay vong em sang IP khac trong danh sach (cach nhau >= 95s de khong vuot tran 10 ket noi ProtonVPN)
                     self._poisoned.add(cp)
                     self._last_rotation_at = now_t
+                    if not banned_msg:
+                        rotate_msg = (
+                            f"WG xoay vòng êm (đủ {uses_now}/{self.MAX_TUNNEL_USES} lượt, OK phiên={ok_cnt}): "
+                            f"{tunnel.name} ({tunnel.exit_ip}) -> ngắt & đổi IP khác"
+                        )
                 ag_now = vpn_account_group(cp)
                 own_ag_now = sum(1 for k in self._tunnels if vpn_account_group(k) == ag_now)
                 over_budget = len(self._tunnels) > eff_max or own_ag_now > acct_caps.get(ag_now, 0)
@@ -1212,11 +1459,21 @@ class WireGuardPool:
                     self._last_used.pop(cp, None)
                     self._poisoned.discard(cp)
                     to_stop = tunnel
+                elif new_ref == 0 and self.tunnel_cooldown_sec > 0.0:
+                    outcome = "OK" if succeeded else "lỗi nhẹ"
+                    rest_msg = (
+                        f"WG nghỉ {int(round(self.tunnel_cooldown_sec))}s sau {outcome} "
+                        f"(dùng {uses_now}/{self.MAX_TUNNEL_USES}, OK={ok_cnt}): {tunnel.name} ({tunnel.exit_ip})"
+                    )
             else:
                 to_stop = tunnel
             self._cond.notify_all()
         if banned_msg:
             self.log(banned_msg)
+        elif rotate_msg:
+            self.log(rotate_msg)
+        elif rest_msg:
+            self.log(rest_msg)
         if ban_persist_name and self.on_ban is not None:
             try:
                 self.on_ban(ban_persist_name, ban_persist_reason or "age_gate")
@@ -1240,7 +1497,11 @@ class WireGuardPool:
             self._refs.clear()
             self._uses.clear()
             self._gate_hits.clear()
+            self._start_fails.clear()
             self._last_used.clear()
+            self._last_release_at.clear()
+            self._last_rest_before_job.clear()
+            self._tunnel_cooldown_until.clear()
             self._poisoned.clear()
             self._starting.clear()
             self._leased_names.clear()

@@ -18,6 +18,7 @@ from config import (
     archive_dead_otpcodesms,
     archive_dead_shopmailmmo,
     load_all_gmail_entries,
+    read_created_24h_timestamps,
     read_created_counts,
     read_created_stats,
     read_gmail94_accounts,
@@ -59,14 +60,34 @@ class Runner:
     SQUEEZE_T2_REST_SEC = 1200.0         # Tang 2: nghi hoi suc 20p roi thu 1 luot tham do
     SQUEEZE_T3_REST_SEC = 21600.0        # Tang 3: ngu 6h roi tu dong thuc day chay tiep dot moi 4 acc (giu trong file 72h)
     SQUEEZE_T3_REPEAT_REST_SEC = 21600.0 # Tang 3 (tu lan thuc day thu 2 lien tiep van bi chan, 0 OK): giu muc ngu 6h
-    SQUEEZE_MAX_OK_PER_WAVE = 4          # Mac dinh 4 acc/dot -> ngu 6h roi chay tiep (doi 4/5 trong tab Cai Dat)
+    SQUEEZE_MAX_OK_PER_WAVE = 4          # Mac dinh 4 acc/dot -> ngu 6h (doi 4/5/6 trong tab Cai Dat)
+    SQUEEZE_MAX_OK_PER_24H = 6           # Tran cung Meta ~6 acc/24h (acc #7 dinh checkpoint 98% & cach ly oan IP)
+    SQUEEZE_T3_REST_5H_SEC = 18000.0     # Mode 6 acc/gmail: ngu 5h roi chay tiep dot moi
 
     def _max_ok_per_wave(self) -> int:
         try:
             val = int(getattr(self.cfg, "squeeze_max_ok_per_wave", self.SQUEEZE_MAX_OK_PER_WAVE) or self.SQUEEZE_MAX_OK_PER_WAVE)
         except Exception:
             val = self.SQUEEZE_MAX_OK_PER_WAVE
-        return 5 if val == 5 else 4
+        return val if val in (4, 5, 6) else 4
+
+    def _t3_rest_sec(self) -> float:
+        return self.SQUEEZE_T3_REST_5H_SEC if self._max_ok_per_wave() == 6 else self.SQUEEZE_T3_REST_SEC
+
+    def _t3_repeat_rest_sec(self) -> float:
+        return self.SQUEEZE_T3_REST_5H_SEC if self._max_ok_per_wave() == 6 else self.SQUEEZE_T3_REPEAT_REST_SEC
+
+    def _max_ok_per_24h(self) -> int:
+        try:
+            raw = getattr(self.cfg, "squeeze_max_ok_per_24h", self.SQUEEZE_MAX_OK_PER_24H)
+            val = int(self.SQUEEZE_MAX_OK_PER_24H if raw is None else raw)
+        except Exception:
+            val = self.SQUEEZE_MAX_OK_PER_24H
+        return 0 if val <= 0 else max(1, min(val, 50))
+
+    def _effective_max_ok_per_24h(self) -> int:
+        # Mode "6 acc/gmail roi nghi 5h" phai tam bo chan dong so 6/24h de mail thuc su ngu 5h roi chay tiep.
+        return 0 if self._max_ok_per_wave() == 6 else self._max_ok_per_24h()
     REFILL_WAKE_WINDOW_SEC = 300.0   # 5 phut: con mail sap day <=5p -> giu luong cho hoi suc khi Tat tu bu
     REFILL_MIN_INTERVAL_SEC = 180.0  # 3 phut khoa cung toi thieu giua 2 lan tu thue bu
 
@@ -188,6 +209,7 @@ class Runner:
                 max_tunnels=min(max(1, min(int(cfg.workers or MAX_WORKERS), MAX_WORKERS)), WireGuardPool.MAX_CONCURRENT_TUNNELS),
                 lease_client=lease_client,
                 on_ban=self._on_wg_banned,
+                tunnel_cooldown_sec=float(getattr(cfg, "wg_tunnel_cooldown_seconds", WireGuardPool.DEFAULT_TUNNEL_COOLDOWN_SECONDS)),
             )
         self.done = 0
         self.ok = 0
@@ -198,9 +220,11 @@ class Runner:
         self._counter_lock = threading.Lock()
         _init_counts, _init_last_ok = read_created_stats(cfg)
         self._gmail_ok_counts: dict[str, int] = _init_counts
+        self._gmail_ok_ts_24h: dict[str, list[float]] = read_created_24h_timestamps(cfg)
         self._gmail_last_ok: dict[str, str] = _init_last_ok
         self._gmail_rented_at: dict[str, int] = read_rental_timestamps(cfg)
         self._gmail_session_ok: dict[str, int] = {}
+        self._gmail_last_wg: dict[str, str] = {}
         self._refilled_emails: list[tuple[str, str]] = []
         self._refill_lock = threading.Lock()
         self._refilled_count = 0
@@ -288,6 +312,27 @@ class Runner:
 
     def _email_otp_mode(self, email: str) -> str:
         return self.mailbox.resolve_mode(email)
+
+    def _is_rental_email(self, email: str) -> bool:
+        low = (email or "").strip().lower()
+        src = self.email_sources.get(low, "")
+        return (
+            src in ("otpcodesms", "shopmailmmo", "gmail94")
+            or low in self.otpcodesms_accounts
+            or low in self.shopmailmmo_accounts
+            or low in self.gmail94_accounts
+        )
+
+    def _gmail_24h_ok_count(self, email: str) -> int:
+        low = (email or "").strip().lower()
+        cutoff = time.time() - 86400.0
+        with self._counter_lock:
+            tss = [t for t in self._gmail_ok_ts_24h.get(low, []) if t >= cutoff]
+            if tss:
+                self._gmail_ok_ts_24h[low] = tss
+            else:
+                self._gmail_ok_ts_24h.pop(low, None)
+            return len(tss)
 
     def _on_wg_banned(self, conf_name: str, reason: str) -> None:
         if remove_selected_wg_file(self.cfg, conf_name):
@@ -447,8 +492,9 @@ class Runner:
                 else f", chung trần {b_snap_now.get('max_vpns', 6)} VPN/máy với MuseAI"
             )
             acc_txt = f"{n_acc} acc ProtonVPN ({', '.join(self.wg_pool.account_groups)}), tối đa {self.wg_pool.max_tunnels} VPN/máy ({9 * n_acc}/{10 * n_acc} toàn hệ thống{shared_txt})"
+            pacing_txt = f"1 acc/VPN, nghỉ {int(round(self.wg_pool.tunnel_cooldown_sec))}s/VPN, xoay sau {self.wg_pool.MAX_TUNNEL_USES} lượt"
             wg_cap_txt = (
-                f"{workers} luồng chia sẻ {acc_txt}"
+                f"{workers} luồng xếp hàng qua {acc_txt}"
                 if workers > max(1, eff_max_now)
                 else f"{workers} luồng mỗi luồng 1 IP riêng ({acc_txt}"
             )
@@ -459,7 +505,7 @@ class Runner:
             )
             self.log(
                 f"Chế độ ProtonVPN WireGuard (wireproxy): {len(self.wg_pool.files)} file .conf — "
-                f"{wg_cap_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'}{hub_vpn_txt})"
+                f"{wg_cap_txt}, {pacing_txt}, ngẫu nhiên={'bật' if cfg.wg_shuffle else 'tắt'}{hub_vpn_txt})"
             )
         if self.wg_pool is None and self.proxies:
             self.log(f"Chế độ Proxy xoay vòng: {len(self.proxies)} proxy — {workers} luồng (mỗi lượt 1 proxy riêng)")
@@ -606,6 +652,13 @@ class Runner:
             can_refill_fn=self._can_auto_refill_otpgmail,
             get_refill_next_try_fn=lambda: self._refill_next_try_at,
             on_disk_wake_fn=_on_disk_wake,
+            max_ok_per_24h=self._max_ok_per_24h(),
+            is_rental_fn=self._is_rental_email,
+            ok_ts_24h_init=self._gmail_ok_ts_24h,
+            get_rental_ts_fn=lambda em: self._gmail_rented_at.get((em or "").strip().lower(), 0),
+            t3_rest_sec_fn=self._t3_rest_sec,
+            t3_repeat_rest_sec_fn=self._t3_repeat_rest_sec,
+            max_ok_per_24h_fn=self._effective_max_ok_per_24h,
         )
         scheduler.init_from_disk()
 
@@ -866,8 +919,13 @@ class Runner:
             try:
                 if self.wg_pool is not None:
                     session.ensure_started()
-                    wg_tunnel = self.wg_pool.acquire(exclude=tried_wg)
+                    with self._counter_lock:
+                        prev_wg_cp = self._gmail_last_wg.get(job.email.lower(), "")
+                    avoid_wg = {prev_wg_cp} if prev_wg_cp else None
+                    wg_tunnel = self.wg_pool.acquire(exclude=tried_wg, prefer_avoid=avoid_wg)
                     tried_wg.add(wg_tunnel.conf_path)
+                    with self._counter_lock:
+                        self._gmail_last_wg[job.email.lower()] = wg_tunnel.conf_path
                     active_proxy = wg_tunnel.proxy_url
                     ovpn_name = wg_tunnel.name
                     vpn_ip = wg_tunnel.exit_ip
@@ -955,6 +1013,11 @@ class Runner:
                     self._gmail_ok_counts[low_m] = self._gmail_ok_counts.get(low_m, 0) + 1
                     self._gmail_session_ok[low_m] = self._gmail_session_ok.get(low_m, 0) + 1
                     self._gmail_last_ok[low_m] = time.strftime("%d/%m %H:%M")
+                    now_ok_ts = time.time()
+                    cut_24h = now_ok_ts - 86400.0
+                    cur_24h = [t for t in self._gmail_ok_ts_24h.get(low_m, []) if t >= cut_24h]
+                    cur_24h.append(now_ok_ts)
+                    self._gmail_ok_ts_24h[low_m] = cur_24h
                 wg_reusable = True
                 wg_succeeded = True
                 self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
@@ -990,6 +1053,17 @@ class Runner:
                 wg_checkpoint = ("xac nhan nguoi that" in low_msg) or (
                     isinstance(exc, RescuableGateError) and exc.gate == "checkpoint"
                 )
+                max_24h_cap = self._max_ok_per_24h()
+                prior_24h_ok = self._gmail_24h_ok_count(job.email) if wg_checkpoint else 0
+                is_gmail_cap_checkpoint = bool(wg_checkpoint and max_24h_cap > 0 and prior_24h_ok >= max_24h_cap)
+                if is_gmail_cap_checkpoint:
+                    # Gmail da cham tran 6 acc/24h -> checkpoint do Gmail, KHONG phai do IP -> khong cach ly oan IP sach
+                    wg_checkpoint = False
+                    if ovpn_name:
+                        self._log_job(
+                            job,
+                            f"WG: giữ nguyên IP {ovpn_name} (không cách ly oan) — checkpoint do Gmail đã đạt {prior_24h_ok}/{max_24h_cap} acc/24h",
+                        )
                 wg_waitlist = ("danh sach cho" in low_msg) or (
                     isinstance(exc, RescuableGateError) and exc.gate == "waitlist"
                 )

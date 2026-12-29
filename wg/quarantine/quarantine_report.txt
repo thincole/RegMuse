@@ -46,3 +46,30 @@ wg2-CA-623.conf        | 0 OK (CP=3, AGE=4, WL=0, UNK=0, WG_ERR=0)
 wg2-HK-46.conf         | Loi nang phien moi nhat (last_CP=3, last_AGE=0, last_WL=0)
 wg2-JP-177.conf        | OK thap 70.6% (12/17 | CP=0, AGE=1, WL=0, UNK=4)
 wg2-JP-290.conf        | 0 OK (CP=1, AGE=9, WL=0, UNK=0, WG_ERR=0)
+
+# Quarantine dot 2 - 2026-12-28 07:41:27 (+9 file tu phan tich log sau v1.0.35)
+wg2-CA-98.conf         | 6 TRUE_CP / 4 OK (giet 6 Gmail moi 0-2 OK)
+wg-CA-216.conf         | 4 TRUE_CP / 0 OK (0/20 OK tu 12:44)
+wg2-CA-627.conf        | 6 age_gate / 0 OK (0/54 OK)
+wg-CA-912.conf         | 4 age_gate / 0 OK
+wg2-CA-1181.conf       | 3 TRUE_CP + 2 welcome / 7 OK
+wg-CA-112.conf         | 2 TRUE_CP / 2 OK (dai 146.70.198.x)
+wg-AE-32.conf          | 2 TRUE_CP (giet 2 Gmail 0 OK) + 2 welcome / 11 OK
+wg-CA-106.conf         | 1 TRUE_CP / 0 OK + loi ket noi WG
+wg-CA-102.conf         | 1 TRUE_CP / 1 OK (dai 146.70.198.x)
+wg2-CA-1137.conf       | 5 checkpoint lien tiep / 0 OK (2026-12-28 08:06:56)
+
+# Quarantine dot 3 - 2026-12-28 13:36:06 (+13 file loc CP/chet handshake 28/12)
+wg-CA-212.conf         | 0 OK / 1 CP + 1 NET + 1 SF (139.28.218.142, cung dai /24 voi wg-CA-216)
+wg-CA-116.conf         | 2 OK / 3 CP all-time = 60% CP (146.70.198.26)
+wg-CA-816.conf         | 0 OK / 1 CP ngay 28/12 (185.98.171.5, cum CA 185.98.171.x)
+wg-CA-1035.conf        | 1 OK thieu hatch_vml + 1 CP ngay 28/12 (185.98.171.198, cum 185.98.171.x)
+wg-CA-1068.conf        | 0 OK / 1 CP ngay 28/12 (212.104.215.36, cum 212.104.215.x)
+wg-CA-947.conf         | 0 OK / 1 CP ngay 28/12 (212.104.215.25, cum 212.104.215.x)
+wg2-CA-1062.conf       | 1 OK / 2 CP + 4 OTP_TO + 2 WEL ngay 28/12 (185.98.171.226)
+wg2-CA-1066.conf       | 0 OK / 2 CP ngay 28/12, 8 CP + 1 AGE all-time (185.98.171.222/.230)
+wg2-CA-1185.conf       | 0 OK / 1 CP ngay 28/12, 6 CP all-time (185.98.171.133)
+wg2-CA-123.conf        | 0 OK / 2 ERR_TIMED_OUT/EMPTY_RESPONSE + 1 start_fail ngay 28/12 (6 NET, 4 SF all-time)
+wg2-CA-1233.conf       | 0 OK / 2 CP ngay 28/12, 7 CP all-time (84.20.16.54)
+wg2-JP-75.conf         | 0 OK / 2 CP ngay 28/12, 5 CP + 2 AGE all-time (37.19.205.229)
+wg2-JP-173.conf        | 0 OK / 3 start_fail ngay 28/12, 63 start_fail all-time (chet handshake)

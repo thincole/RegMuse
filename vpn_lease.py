@@ -267,7 +267,7 @@ class HubVpnLeaseClient:
             wait_sec = max(2, int((data or {}).get("wait_sec") or 8))
             g_act = (data or {}).get("global_active", "?")
             g_max = (data or {}).get("max_global", self.max_global)
-            self._warn_busy(f"[{tag}] Đang chờ slot VPN ({reason}, toàn hệ thống {g_act}/{g_max})")
+            self._warn_busy(f"Đang chờ slot VPN ({reason}, toàn hệ thống {g_act}/{g_max})")
             return "", "busy", wait_sec
         return "", "unavailable", 0
 

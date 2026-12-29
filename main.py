@@ -56,6 +56,19 @@ from wireguard_proxy import WGError, WireGuardPool, find_wireproxy, list_wg_file
 APP_TITLE = "Reg Muse Acc - Trình đăng ký tài khoản Muse"
 
 
+def read_app_version() -> str:
+    """Doc phien ban hien tai tu version.txt (vd: v1.0.38)."""
+    ver_path = os.path.join(BASE_DIR, "version.txt")
+    try:
+        if os.path.isfile(ver_path):
+            raw = open(ver_path, "r", encoding="utf-8", errors="ignore").read().strip().lstrip("vV")
+            if raw:
+                return f"v{raw}"
+    except Exception:
+        pass
+    return "v?"
+
+
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -81,9 +94,11 @@ class App:
         self._last_refill_seen_len = 0
         self._provider_prices: dict[str, int] = {"gmail94": 550, "shopmailmmo": 500, "otpcodesms": 650}
         self._provider_bal_busy = False
+        self._provider_bal_busy_map: dict[str, bool] = {}
         self.vpn_file_vars: list[tuple[str, tk.BooleanVar]] = []
+        self.app_version = read_app_version()
 
-        root.title(APP_TITLE)
+        root.title(f"Reg Muse Acc {self.app_version} - Trình đăng ký tài khoản Muse")
         root.geometry("1260x860")
         root.minsize(1040, 720)
         self._build_style()
@@ -91,7 +106,7 @@ class App:
         self._load_to_ui()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(200, self._drain_log)
-        self._log("Sẵn sàng. Kiểm tra cấu hình rồi bấm BẮT ĐẦU.")
+        self._log(f"Sẵn sàng ({self.app_version}). Kiểm tra cấu hình rồi bấm BẮT ĐẦU.")
         self.root.after(600, self._refresh_all_balances)
         self.root.after(1200, self._run_housekeeping_once)
 
@@ -129,6 +144,19 @@ class App:
         self.notebook.add(tab_stats, text="  Thống kê  ")
         self._tab_stats = tab_stats
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+        self.lbl_version = tk.Label(
+            self.root,
+            text=f"Phiên bản {self.app_version}",
+            font=("Segoe UI", 9, "bold"),
+            fg="#0369a1",
+            bg="#e0f2fe",
+            padx=8,
+            pady=2,
+            relief="solid",
+            borderwidth=1,
+        )
+        self.lbl_version.place(in_=self.notebook, relx=1.0, x=-10, y=3, anchor="ne")
 
         outer = ttk.Frame(tab_ctrl, padding=10)
         outer.pack(fill="both", expand=True)
@@ -234,7 +262,7 @@ class App:
         rental_cfg_frame.pack(fill="x", pady=(10, 0))
         age_row = ttk.Frame(rental_cfg_frame)
         age_row.pack(fill="x")
-        self.var_rental_age_hours = tk.StringVar(value="72 - 3 ngày (72h)")
+        self.var_rental_age_hours = tk.StringVar(value="24 - 1 ngày (24h)")
         self._rental_age_opts = (
             "24 - 1 ngày (24h)",
             "48 - 2 ngày (48h)",
@@ -269,6 +297,7 @@ class App:
         self._squeeze_cap_opts = (
             "4 acc/gmail rồi nghỉ 6h",
             "5 acc/gmail rồi nghỉ 6h",
+            "6 acc/gmail rồi nghỉ 5h",
         )
         self.var_squeeze_cap = tk.StringVar(value=self._squeeze_cap_opts[0])
         ttk.Label(wave_row, text="Giới hạn mỗi đợt / Gmail:").pack(side="left")
@@ -366,8 +395,17 @@ class App:
         ttk.Label(g94_row, text="Gmail94 Key:", foreground="#0369a1").pack(side="left")
         self.ent_g94_key = ttk.Entry(g94_row, textvariable=self.var_g94_key, width=10, show="*")
         self.ent_g94_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        self.lbl_g94_bal = ttk.Label(g94_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_g94_bal = ttk.Label(
+            g94_row,
+            text="Dư: --",
+            font=("Segoe UI", 8, "bold"),
+            foreground="#64748b",
+            width=24,
+            anchor="e",
+            cursor="hand2",
+        )
         self.lbl_g94_bal.pack(side="left", padx=(0, 4))
+        self._bind_balance_click(self.lbl_g94_bal, "gmail94")
         ttk.Checkbutton(g94_row, text="Hiện", variable=self.var_g94_show, command=self._toggle_gmail94_key).pack(side="left", padx=(0, 3))
         self.btn_g94_check = ttk.Button(g94_row, text="Check dư", width=10, command=self._check_gmail94)
         self.btn_g94_check.pack(side="right")
@@ -392,8 +430,17 @@ class App:
         ttk.Label(smm_row, text="ShopMMO Key:", foreground="#0f766e").pack(side="left")
         self.ent_smm_key = ttk.Entry(smm_row, textvariable=self.var_smm_key, width=10, show="*")
         self.ent_smm_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        self.lbl_smm_bal = ttk.Label(smm_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_smm_bal = ttk.Label(
+            smm_row,
+            text="Dư: --",
+            font=("Segoe UI", 8, "bold"),
+            foreground="#64748b",
+            width=24,
+            anchor="e",
+            cursor="hand2",
+        )
         self.lbl_smm_bal.pack(side="left", padx=(0, 4))
+        self._bind_balance_click(self.lbl_smm_bal, "shopmailmmo")
         ttk.Checkbutton(smm_row, text="Hiện", variable=self.var_smm_show, command=self._toggle_shopmailmmo_key).pack(side="left", padx=(0, 3))
         self.btn_smm_check = ttk.Button(smm_row, text="Check kho", width=10, command=self._check_shopmailmmo)
         self.btn_smm_check.pack(side="right")
@@ -418,8 +465,17 @@ class App:
         ttk.Label(cs_row, text="CodeSMS Key:", foreground="#c2410c").pack(side="left")
         self.ent_cs_key = ttk.Entry(cs_row, textvariable=self.var_cs_key, width=10, show="*")
         self.ent_cs_key.pack(side="left", fill="x", expand=True, padx=(4, 4))
-        self.lbl_cs_bal = ttk.Label(cs_row, text="Dư: --", font=("Segoe UI", 8, "bold"), foreground="#64748b", width=21, anchor="e")
+        self.lbl_cs_bal = ttk.Label(
+            cs_row,
+            text="Dư: --",
+            font=("Segoe UI", 8, "bold"),
+            foreground="#64748b",
+            width=24,
+            anchor="e",
+            cursor="hand2",
+        )
         self.lbl_cs_bal.pack(side="left", padx=(0, 4))
+        self._bind_balance_click(self.lbl_cs_bal, "otpcodesms")
         ttk.Checkbutton(cs_row, text="Hiện", variable=self.var_cs_show, command=self._toggle_otpcodesms_key).pack(side="left", padx=(0, 3))
         self.btn_cs_check = ttk.Button(cs_row, text="Check DV", width=10, command=self._check_otpcodesms)
         self.btn_cs_check.pack(side="right")
@@ -479,6 +535,7 @@ class App:
         self.var_wg_enabled = tk.BooleanVar(value=False)
         self.var_wg_dir = tk.StringVar(value="wg")
         self.var_vpn_shuffle = tk.BooleanVar(value=False)
+        self.var_wg_cooldown = tk.StringVar(value="90")
         self.var_wg_hub_lease = tk.BooleanVar(value=True)
         self.var_wg_client_id = tk.StringVar(value=default_client_id())
         self.var_vpn_hub_key = tk.StringVar(value="")
@@ -512,6 +569,9 @@ class App:
         opts = ttk.Frame(vpn)
         opts.grid(row=4, column=0, columnspan=3, sticky="we", pady=3)
         ttk.Checkbutton(opts, text="Ngẫu nhiên", variable=self.var_vpn_shuffle).pack(side="left")
+        ttk.Label(opts, text="Nghỉ mỗi VPN (s):").pack(side="left", padx=(14, 4))
+        ttk.Entry(opts, textvariable=self.var_wg_cooldown, width=5).pack(side="left")
+        ttk.Label(opts, text="(1 acc/VPN, chống dồn IP)", foreground="#64748b").pack(side="left", padx=(4, 0))
         self.btn_vpn_test = ttk.Button(opts, text="Test IP", command=self._test_vpn)
         self.btn_vpn_test.pack(side="right")
 
@@ -962,7 +1022,7 @@ class App:
         self.var_cs_ver.set(normalize_version(cfg.otpcodesms_version))
         self.var_cs_service.set(cfg.otpcodesms_service or "")
         self.var_cs_auto_refill.set(bool(cfg.otpcodesms_auto_refill))
-        self._set_rental_age_ui(getattr(cfg, "rental_max_age_hours", 72))
+        self._set_rental_age_ui(getattr(cfg, "rental_max_age_hours", 24))
         self._set_squeeze_cap_ui(getattr(cfg, "squeeze_max_ok_per_wave", 4))
         self.var_mail_api.set(cfg.mail_api_base)
         self.var_mail_admin.set(cfg.mail_admin)
@@ -972,6 +1032,7 @@ class App:
         self.var_wg_dir.set(cfg.wg_dir or "wg")
         self.var_wg_enabled.set(bool(cfg.wg_enabled))
         self.var_vpn_shuffle.set(bool(cfg.wg_shuffle))
+        self.var_wg_cooldown.set(str(max(0, min(int(getattr(cfg, "wg_tunnel_cooldown_seconds", 90)), 600))))
         self.var_wg_hub_lease.set(bool(getattr(cfg, "wg_hub_lease", True)))
         self.var_wg_client_id.set((getattr(cfg, "wg_client_id", "") or "").strip() or default_client_id())
         self.var_vpn_hub_key.set((getattr(cfg, "vpn_hub_api_key", "") or "").strip())
@@ -1040,6 +1101,7 @@ class App:
         cfg.wg_dir = self.var_wg_dir.get().strip() or "wg"
         cfg.wg_selected_files = self._get_selected_ovpn_files()
         cfg.wg_shuffle = bool(self.var_vpn_shuffle.get())
+        cfg.wg_tunnel_cooldown_seconds = max(0, min(self._int(self.var_wg_cooldown.get(), 90), 600))
         return cfg
 
     # ------------------------------------------------------------ gmail list
@@ -1393,32 +1455,39 @@ class App:
 
     # ------------------------------------------------------------ otp mode
     def _selected_rental_age_hours(self) -> int:
-        raw = (self.var_rental_age_hours.get() or "").strip() if hasattr(self, "var_rental_age_hours") else "72"
+        raw = (self.var_rental_age_hours.get() or "").strip() if hasattr(self, "var_rental_age_hours") else "24"
         head = raw.split("-", 1)[0].strip()
         try:
             hrs = int(head)
         except Exception:
-            hrs = 72
+            hrs = 24
         return 0 if hrs <= 0 else hrs
 
     def _set_rental_age_ui(self, hours: int) -> None:
         try:
-            h = max(0, int(hours if hours is not None else 72))
+            h = max(0, int(hours if hours is not None else 24))
         except (TypeError, ValueError):
-            h = 72
+            h = 24
         match = next((o for o in self._rental_age_opts if o.startswith(f"{h} -")), "")
         self.var_rental_age_hours.set(match if match else str(h))
 
     def _selected_squeeze_cap(self) -> int:
         raw = (self.var_squeeze_cap.get() or "").strip() if hasattr(self, "var_squeeze_cap") else "4"
-        return 5 if raw.startswith("5") else 4
+        if raw.startswith("6"):
+            return 6
+        if raw.startswith("5"):
+            return 5
+        return 4
 
     def _set_squeeze_cap_ui(self, cap: int) -> None:
         try:
-            c = 5 if int(cap if cap is not None else 4) == 5 else 4
+            c = int(cap if cap is not None else 4)
         except (TypeError, ValueError):
             c = 4
-        self.var_squeeze_cap.set(self._squeeze_cap_opts[1] if c == 5 else self._squeeze_cap_opts[0])
+        if c not in (4, 5, 6):
+            c = 4
+        idx = {4: 0, 5: 1, 6: 2}[c]
+        self.var_squeeze_cap.set(self._squeeze_cap_opts[idx])
 
     def _on_squeeze_cap_changed(self, _event=None) -> None:
         cap = self._selected_squeeze_cap()
@@ -1427,7 +1496,8 @@ class App:
         save_config(cfg)
         if self.runner is not None:
             self.runner.cfg.squeeze_max_ok_per_wave = cap
-        msg = f"[VẮT KIỆT] Đã cập nhật giới hạn đợt: {cap} acc/gmail rồi nghỉ 6h."
+        rest_h = 5 if cap == 6 else 6
+        msg = f"[VẮT KIỆT] Đã cập nhật giới hạn đợt: {cap} acc/gmail rồi nghỉ {rest_h}h."
         self._settings_log(msg, level="ok")
         if self.running:
             self._log(msg)
@@ -1441,9 +1511,10 @@ class App:
         save_config(cfg)
         if self.runner is not None:
             self.runner.cfg.squeeze_max_ok_per_wave = cap
+        rest_h = 5 if cap == 6 else 6
         desc = "không tự động xóa" if hrs <= 0 else f"giữ {hrs} giờ ({hrs / 24:.1f} ngày)"
         self._settings_log(
-            f"[MAIL THUÊ] Đã lưu cài đặt: {desc} | Giới hạn đợt: {cap} acc/gmail rồi nghỉ 6h.",
+            f"[MAIL THUÊ] Đã lưu cài đặt: {desc} | Giới hạn đợt: {cap} acc/gmail rồi nghỉ {rest_h}h.",
             level="ok",
         )
         self._load_gmail_list(preserve_selection=True, sync_accounts=False)
@@ -1515,6 +1586,128 @@ class App:
                 self.lbl_smm_price.configure(text=f"MUSE.AI ({eff_price:,}đ)")
         elif provider == "otpcodesms" and hasattr(self, "lbl_cs_bal"):
             self.lbl_cs_bal.configure(text=txt, foreground=fg)
+
+    def _bind_balance_click(self, lbl: ttk.Label, provider: str) -> None:
+        lbl.bind("<Button-1>", lambda _e, p=provider: self._refresh_single_balance(p))
+        lbl.bind("<Enter>", lambda _e, w=lbl: w.configure(font=("Segoe UI", 8, "bold", "underline")))
+        lbl.bind("<Leave>", lambda _e, w=lbl: w.configure(font=("Segoe UI", 8, "bold")))
+
+    def _balance_label_for(self, provider: str) -> ttk.Label | None:
+        if provider == "gmail94":
+            return getattr(self, "lbl_g94_bal", None)
+        if provider == "shopmailmmo":
+            return getattr(self, "lbl_smm_bal", None)
+        if provider == "otpcodesms":
+            return getattr(self, "lbl_cs_bal", None)
+        return None
+
+    def _refresh_single_balance(self, provider: str) -> None:
+        """Bam truc tiep vao nhan so du -> cap nhat ngay so du hien tai cua nguon do (chay duoc ca khi dang reg)."""
+        if self._provider_bal_busy_map.get(provider):
+            return
+        lbl = self._balance_label_for(provider)
+        tag_map = {"gmail94": "GMAIL94", "shopmailmmo": "SHOPMAILMMO", "otpcodesms": "OTPCODESMS"}
+        tag = tag_map.get(provider, provider.upper())
+        if provider == "gmail94":
+            key = (self.var_g94_key.get() or "").strip()
+            base = self.cfg.gmail94_api_base
+        elif provider == "shopmailmmo":
+            key = (self.var_smm_key.get() or "").strip()
+            base = self.cfg.shopmailmmo_api_base
+        elif provider == "otpcodesms":
+            key = (self.var_cs_key.get() or "").strip()
+            base = self.cfg.otpcodesms_api_base
+        else:
+            return
+        if not key:
+            self._log(f"! [{tag}] Chưa nhập API Key để cập nhật số dư.")
+            return
+        prev_txt = str(lbl.cget("text")) if lbl is not None else "Dư: --"
+        prev_fg = str(lbl.cget("foreground")) if lbl is not None else "#64748b"
+        if lbl is not None:
+            lbl.configure(text="Đang cập nhật...", foreground="#0369a1")
+        self._provider_bal_busy_map[provider] = True
+        cs_ver = normalize_version(self.var_cs_ver.get()) if provider == "otpcodesms" else ""
+        cs_svc = (self._selected_otpcodesms_service() or "museai") if provider == "otpcodesms" else ""
+        smm_svc = (self.cfg.shopmailmmo_service or "otp_gmail_museai") if provider == "shopmailmmo" else ""
+
+        def _worker() -> None:
+            try:
+                if provider == "gmail94":
+                    cli = Gmail94Client(key, base)
+                    bal = int(cli.profile().get("money") or 0)
+                    pr = self._provider_prices.get("gmail94", 550)
+                    try:
+                        svcs = cli.list_services()
+                        m = next((s for s in svcs if s.slug == "museai"), None)
+                        if m and int(m.price or 0) > 0:
+                            pr = int(m.price)
+                    except Exception:
+                        pass
+                    bal_s = f"{bal:,}".replace(",", ".") + "đ"
+                    cnt = max(0, bal // pr) if pr > 0 else 0
+
+                    def _done_g94() -> None:
+                        self._set_provider_balance("gmail94", bal, pr)
+                        self._log(f"[GMAIL94] Số dư hiện tại: {bal_s} (~{cnt} mail, {pr:,}đ/mail)")
+
+                    self.root.after(0, _done_g94)
+                elif provider == "shopmailmmo":
+                    cli = ShopMailMMOClient(key, base)
+                    bal = int(cli.me().get("balance") or 0)
+                    pr = self._provider_prices.get("shopmailmmo", 500)
+                    stock_txt = ""
+                    try:
+                        st = cli.check_stock(smm_svc)
+                        if int(st.get("price") or 0) > 0:
+                            pr = int(st["price"])
+                        if st.get("stock") is not None:
+                            stock_txt = f", kho: {int(st['stock']):,}"
+                    except Exception:
+                        pass
+                    bal_s = f"{bal:,}".replace(",", ".") + "đ"
+                    cnt = max(0, bal // pr) if pr > 0 else 0
+
+                    def _done_smm() -> None:
+                        self._set_provider_balance("shopmailmmo", bal, pr)
+                        self._log(f"[SHOPMAILMMO] Số dư hiện tại: {bal_s} (~{cnt} mail, {pr:,}đ/mail{stock_txt})")
+
+                    self.root.after(0, _done_smm)
+                elif provider == "otpcodesms":
+                    cli = OtpCodeSmsClient(key, base)
+                    bal = int(cli.balance() or 0)
+                    svcs = cli.list_services(version=cs_ver)
+                    m = next((s for s in svcs if s["service"] == cs_svc), None) or next(
+                        (s for s in svcs if "muse" in (s["service"] + " " + s["name"]).lower()), None
+                    )
+                    pr = int(m["price"]) if (m and int(m.get("price") or 0) > 0) else self._provider_prices.get("otpcodesms", 650)
+                    bal_s = f"{bal:,}".replace(",", ".") + "đ"
+                    cnt = max(0, bal // pr) if pr > 0 else 0
+
+                    def _done_cs() -> None:
+                        if svcs:
+                            self._cs_services_by_ver[cs_ver] = svcs
+                            self._refresh_cs_services_combo()
+                        self._set_provider_balance("otpcodesms", bal, pr)
+                        self._log(f"[OTPCODESMS] Số dư hiện tại: {bal_s} (~{cnt} mail, {pr:,}đ/mail)")
+
+                    self.root.after(0, _done_cs)
+            except Exception as exc:
+                err_s = str(exc)
+
+                def _fail() -> None:
+                    if lbl is not None:
+                        lbl.configure(text=prev_txt, foreground=prev_fg)
+                    self._log(f"! [{tag}] Lỗi cập nhật số dư: {err_s}")
+
+                try:
+                    self.root.after(0, _fail)
+                except Exception:
+                    pass
+            finally:
+                self._provider_bal_busy_map[provider] = False
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _refresh_all_balances(self) -> None:
         if self._provider_bal_busy:

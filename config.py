@@ -58,8 +58,9 @@ DEFAULTS = {
     "otpcodesms_auto_refill": False,
     "otpcodesms_refill_qty": 5,
     "otpcodesms_refill_max": 200,
-    "rental_max_age_hours": 72,
+    "rental_max_age_hours": 24,
     "squeeze_max_ok_per_wave": 4,
+    "squeeze_max_ok_per_24h": 6,
     "accounts": 1,
     "loop_gmails": False,
     "loop_cooldown_seconds": 30,
@@ -80,6 +81,7 @@ DEFAULTS = {
     "wg_dir": "wg",
     "wg_selected_files": [],
     "wg_shuffle": False,
+    "wg_tunnel_cooldown_seconds": 90,
     "wg_hub_lease": True,
     "wg_client_id": "",
     "vpn_db_url": "https://db.aptm.io.vn",
@@ -144,8 +146,9 @@ class Config:
     otpcodesms_auto_refill: bool = False
     otpcodesms_refill_qty: int = 5
     otpcodesms_refill_max: int = 200
-    rental_max_age_hours: int = 72
+    rental_max_age_hours: int = 24
     squeeze_max_ok_per_wave: int = 4
+    squeeze_max_ok_per_24h: int = 6
     accounts: int = 1
     loop_gmails: bool = False
     loop_cooldown_seconds: int = 30
@@ -166,6 +169,7 @@ class Config:
     wg_dir: str = DEFAULTS["wg_dir"]
     wg_selected_files: list[str] = field(default_factory=list)
     wg_shuffle: bool = False
+    wg_tunnel_cooldown_seconds: int = 90
     wg_hub_lease: bool = True
     wg_client_id: str = ""
     vpn_db_url: str = DEFAULTS["vpn_db_url"]
@@ -248,13 +252,34 @@ def load_config(path: str = CONFIG_PATH) -> Config:
         cap = int(getattr(cfg, "squeeze_max_ok_per_wave", 4) or 4)
     except Exception:
         cap = 4
-    cfg.squeeze_max_ok_per_wave = 5 if cap == 5 else 4
+    cfg.squeeze_max_ok_per_wave = cap if cap in (4, 5, 6) else 4
+    try:
+        cap24 = int(getattr(cfg, "squeeze_max_ok_per_24h", 6))
+    except Exception:
+        cap24 = 6
+    cfg.squeeze_max_ok_per_24h = 0 if cap24 <= 0 else max(1, min(cap24, 50))
+    try:
+        wg_cd = int(getattr(cfg, "wg_tunnel_cooldown_seconds", 90))
+    except Exception:
+        wg_cd = 90
+    cfg.wg_tunnel_cooldown_seconds = max(0, min(wg_cd, 600))
     return cfg
 
 
 def save_config(cfg: Config, path: str = CONFIG_PATH) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(cfg.to_json())
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(cfg.to_json())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
 
 
 def _read_email_file(path: str) -> list[str]:
@@ -539,16 +564,17 @@ def write_email_list(path: str, emails: list[str]) -> None:
             fh.write(email + "\n")
 
 
-RENTAL_MAX_AGE_SECONDS = 3 * 86400
+RENTAL_MAX_AGE_SECONDS = 24 * 3600
+STATE_KEEP_MIN_SECONDS = 3 * 86400
 
 
 def rental_max_age_seconds(cfg: Config) -> int:
-    """Tra ve so giay toi da giu mail thue (0 = khong tu dong xoa)."""
-    raw = getattr(cfg, "rental_max_age_hours", 72)
+    """Tra ve so giay toi da giu mail thue (0 = khong tu dong xoa, mac dinh 24h)."""
+    raw = getattr(cfg, "rental_max_age_hours", 24)
     try:
-        hrs = int(raw if raw is not None else 72)
+        hrs = int(raw if raw is not None else 24)
     except (TypeError, ValueError):
-        hrs = 72
+        hrs = 24
     return 0 if hrs <= 0 else hrs * 3600
 
 
@@ -858,6 +884,35 @@ def read_created_counts(cfg: Config) -> dict[str, int]:
     return counts
 
 
+def read_created_24h_timestamps(cfg: Config, window_sec: float = 86400.0) -> dict[str, list[float]]:
+    """Doc cac moc unix timestamp tao acc thanh cong trong cua so 24h gan nhat theo tung Gmail."""
+    path = cfg.abs(cfg.created_file)
+    out: dict[str, list[float]] = {}
+    if not path or not os.path.isfile(path):
+        return out
+    cutoff = time.time() - max(60.0, float(window_sec))
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#") or "|" not in line:
+                    continue
+                parts = [p.strip() for p in line.split("|")]
+                if len(parts) < 4 or "@" not in parts[0] or not parts[3]:
+                    continue
+                try:
+                    ts = time.mktime(time.strptime(parts[3][:19], "%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    continue
+                if ts >= cutoff:
+                    out.setdefault(parts[0].lower(), []).append(ts)
+    except Exception:
+        pass
+    for tss in out.values():
+        tss.sort()
+    return out
+
+
 def read_rental_timestamps(cfg: Config) -> dict[str, int]:
     """Tra ve unix timestamp luc thue cua tung mail thue (ShopMailMMO, Gmail94, OtpCodeSMS)."""
     rented: dict[str, int] = {}
@@ -891,7 +946,7 @@ def read_gmail_states(cfg: Config) -> dict[str, dict]:
             return out
     if not isinstance(raw, dict):
         return out
-    state_keep_sec = max(RENTAL_MAX_AGE_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
+    state_keep_sec = max(STATE_KEEP_MIN_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
     for addr, info in raw.items():
         low = str(addr or "").strip().lower()
         if not low or "@" not in low or not isinstance(info, dict):
@@ -953,7 +1008,7 @@ def save_gmail_state(
             "wakes": max(0, int(wakes or 0)),
             "wave_ok": max(0, int(wave_ok or 0)),
         }
-        state_keep_sec = max(RENTAL_MAX_AGE_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
+        state_keep_sec = max(STATE_KEEP_MIN_SECONDS, rental_max_age_seconds(cfg) or (30 * 86400))
         for k in list(data.keys()):
             v = data.get(k)
             if not isinstance(v, dict):
