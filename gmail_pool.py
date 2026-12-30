@@ -17,6 +17,32 @@ from config import (
 )
 
 
+_VPN_OR_INFRA_ERROR_MARKERS: tuple[str, ...] = (
+    "không bật được wireguard",
+    "khong bat duoc wireguard",
+    "không kết nối được wireguard",
+    "khong ket noi duoc wireguard",
+    "wireguard",
+    "wireproxy",
+    "hết 35s không có exit ip",
+    "không có exit ip",
+    "vpn hub",
+    "err_proxy",
+    "err_tunnel",
+    "watchdog:",
+    "chrome/playwright bị treo",
+    "không khởi động lại được chrome",
+)
+
+
+def is_vpn_or_infra_error(message: str) -> bool:
+    """Loi ha tang VPN/WireGuard/Chrome treo -> KHONG phai loi Gmail, khong ha tang Gmail & khong kich hoat thue bu."""
+    text = (message or "").lower()
+    if not text:
+        return False
+    return any(m in text for m in _VPN_OR_INFRA_ERROR_MARKERS)
+
+
 @dataclass
 class PoolDecision:
     action: str  # "done" | "wait" | "refill" | "job"
@@ -601,6 +627,10 @@ class GmailPoolScheduler:
         last_msg: str,
         now_done: float,
     ) -> tuple[tuple[str, int, float, str, int, int] | None, str, str]:
+        if is_vpn_or_infra_error(last_msg):
+            # Loi VPN/WireGuard/trinh duyet treo -> giu nguyen Tang cua Gmail de khong bi ha Tang 2/3 & kich hoat tu thue bu oan
+            self.ready_at[email] = now_done + max(self.cooldown, 20.0)
+            return None, "", ""
         self.consec_fails[email] = self.consec_fails.get(email, 0) + 1
         low_err = (last_msg or "").lower()
         is_otp_to = ("không thấy mã otp" in low_err) or ("khong thay ma otp" in low_err)

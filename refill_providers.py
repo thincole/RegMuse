@@ -201,6 +201,21 @@ def try_refill_provider(runner: Any, need_count: int = 0, exact_count: bool = Fa
             return []
 
         spec = PROVIDERS[name]
+        check_vpn_fn = getattr(runner, "check_vpn_ready_for_refill", None)
+        if callable(check_vpn_fn):
+            vpn_ok, vpn_reason = check_vpn_fn()
+            if not vpn_ok:
+                now_ts = time.time()
+                runner._refill_next_try_at = now_ts + 30.0
+                last_warn = float(getattr(runner, "_refill_vpn_warn_ts", 0.0) or 0.0)
+                if (now_ts - last_warn) >= 60.0:
+                    runner._refill_vpn_warn_ts = now_ts
+                    runner.log(
+                        f"! {spec.log_tag} Tạm hoãn thuê thêm mail vì {vpn_reason} "
+                        "-> chờ VPN ổn định lại để tránh tốn tiền & orderTimeout"
+                    )
+                return []
+
         cfg = runner.cfg
         mb = getattr(runner, spec.mb_attr)
         assert mb is not None

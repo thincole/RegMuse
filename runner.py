@@ -113,6 +113,7 @@ class Runner:
         self.force_stop_event = force_stop_event if force_stop_event is not None else threading.Event()
         self._sessions_lock = threading.Lock()
         self._active_sessions: set[BrowserSession] = set()
+        self._worker_activity: dict[int, dict] = {}
         self.selected_emails = selected_emails
         self.email_sources: dict[str, str] = {addr: src for addr, src in load_all_gmail_entries(cfg)}
         if email_sources:
@@ -230,6 +231,7 @@ class Runner:
         self._refilled_count = 0
         self._refill_consec_err = 0
         self._refill_next_try_at = 0.0
+        self._refill_vpn_warn_ts = 0.0
         self._refill_exhausted = False
 
     def get_stats(self) -> tuple[int, int, int]:
@@ -272,6 +274,105 @@ class Runner:
     def _unregister_session(self, session: BrowserSession) -> None:
         with self._sessions_lock:
             self._active_sessions.discard(session)
+
+    def _mark_worker_active(
+        self,
+        wid: int,
+        email: str,
+        session: BrowserSession,
+        wg_name: str = "",
+        wg_tunnel: WireGuardTunnel | None = None,
+    ) -> None:
+        now_m = time.monotonic()
+        with self._sessions_lock:
+            self._worker_activity[wid] = {
+                "active": True,
+                "email": email,
+                "session": session,
+                "wg_name": wg_name,
+                "wg_tunnel": wg_tunnel,
+                "started_at": now_m,
+                "last_log_at": now_m,
+                "killed": False,
+                "kill_reason": "",
+            }
+
+    def _touch_worker_activity(self, wid: int) -> None:
+        with self._sessions_lock:
+            info = self._worker_activity.get(wid)
+            if info and info.get("active"):
+                info["last_log_at"] = time.monotonic()
+
+    def _peek_worker_killed(self, wid: int) -> tuple[bool, str]:
+        with self._sessions_lock:
+            info = self._worker_activity.get(wid)
+            if info and info.get("killed"):
+                return True, str(info.get("kill_reason") or "Watchdog: Chrome/Playwright bị treo")
+            return False, ""
+
+    def _clear_worker_active(self, wid: int) -> None:
+        with self._sessions_lock:
+            info = self._worker_activity.get(wid)
+            if info is not None:
+                info["active"] = False
+                info["wg_tunnel"] = None
+
+    def _start_worker_watchdog(self, stop_wd: threading.Event) -> threading.Thread:
+        """Giam sat luong worker: neu Chrome/Playwright treo im qua lau -> force_kill + ngat tunnel de giai phong luong & slot VPN."""
+        idle_limit = max(300.0, float(self.cfg.mail_timeout_seconds or 120) + 150.0)
+        hard_limit = max(720.0, idle_limit * 2.2)
+
+        def _loop() -> None:
+            while not stop_wd.wait(15.0):
+                if self.force_stop_event.is_set():
+                    return
+                now_m = time.monotonic()
+                victims: list[tuple[int, str, str, BrowserSession, WireGuardTunnel | None, float, float]] = []
+                with self._sessions_lock:
+                    for wid, info in self._worker_activity.items():
+                        if not info.get("active") or info.get("killed"):
+                            continue
+                        idle_s = now_m - float(info.get("last_log_at") or now_m)
+                        wall_s = now_m - float(info.get("started_at") or now_m)
+                        if idle_s >= idle_limit or wall_s >= hard_limit:
+                            info["killed"] = True
+                            info["kill_reason"] = (
+                                f"Watchdog: Chrome/Playwright bị treo (im lặng {int(idle_s)}s / tổng {int(wall_s)}s) "
+                                "-> đã buộc tắt Chrome để giải phóng luồng & VPN"
+                            )
+                            sess = info.get("session")
+                            wg_t = info.get("wg_tunnel")
+                            if sess is not None:
+                                victims.append(
+                                    (
+                                        wid,
+                                        str(info.get("email") or ""),
+                                        str(info.get("wg_name") or ""),
+                                        sess,
+                                        wg_t,
+                                        idle_s,
+                                        wall_s,
+                                    )
+                                )
+                for wid, em, wg_nm, sess, wg_t, idle_s, wall_s in victims:
+                    vpn_tag = f", VPN: {wg_nm}" if wg_nm else ""
+                    self.log(
+                        f"[WATCHDOG] [W{wid}] Treo không phản hồi {int(idle_s)}s (tổng {int(wall_s)}s) "
+                        f"trên {em}{vpn_tag} -> buộc tắt Chrome & ngắt tunnel để giải phóng luồng & slot VPN!"
+                    )
+                    try:
+                        sess.force_kill()
+                    except Exception:
+                        pass
+                    if wg_t is not None:
+                        try:
+                            wg_t.stop()
+                        except Exception:
+                            pass
+
+        t = threading.Thread(target=_loop, name="WorkerWatchdog", daemon=True)
+        t.start()
+        return t
 
     def request_force_stop(self) -> None:
         """Dung ngay lap tuc (bam DUNG lan 2): ngat luon trinh duyet Playwright va tunnel WG/VPN dang chay."""
@@ -357,6 +458,12 @@ class Runner:
 
     def _can_auto_refill_otpgmail(self) -> bool:
         return bool(self._active_refill_provider())
+
+    def check_vpn_ready_for_refill(self) -> tuple[bool, str]:
+        """Chan tu thue bu mail moi khi WireGuard/Hub dang loi de tranh ton tien & orderTimeout."""
+        if self.wg_pool is None:
+            return True, ""
+        return self.wg_pool.refill_health_status()
 
     def _try_auto_refill_otpgmail(self, need_count: int = 0, exact_count: bool = False) -> list[str]:
         """Thue bu mail OtpCodeSMS / ShopMailMMO / Gmail94 qua refill_providers."""
@@ -611,12 +718,17 @@ class Runner:
                 self._unregister_session(session)
                 session.close()
 
-        threads = [threading.Thread(target=worker, args=(i + 1,), daemon=True) for i in range(workers)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            while thread.is_alive():
-                thread.join(timeout=1.0)
+        stop_wd = threading.Event()
+        self._start_worker_watchdog(stop_wd)
+        try:
+            threads = [threading.Thread(target=worker, args=(i + 1,), daemon=True) for i in range(workers)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                while thread.is_alive():
+                    thread.join(timeout=1.0)
+        finally:
+            stop_wd.set()
 
     def _run_loop_proxy(self, pool: list[str], target_ok: int, workers: int) -> None:
         """Lap vong pool Gmail theo chu ky 4/5 acc/dot -> ngu 6h -> tu dong day (uy quyen cho GmailPoolScheduler)."""
@@ -730,12 +842,17 @@ class Runner:
                 self._unregister_session(session)
                 session.close()
 
-        threads = [threading.Thread(target=worker, args=(i + 1,), daemon=True) for i in range(workers)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            while thread.is_alive():
-                thread.join(timeout=1.0)
+        stop_wd = threading.Event()
+        self._start_worker_watchdog(stop_wd)
+        try:
+            threads = [threading.Thread(target=worker, args=(i + 1,), daemon=True) for i in range(workers)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                while thread.is_alive():
+                    thread.join(timeout=1.0)
+        finally:
+            stop_wd.set()
         if not scheduler.active_pool and self.ok < target_ok and not self.stop.is_set():
             self.log("! Lặp vòng: không còn Gmail khả dụng trong danh sách, dừng sớm.")
 
@@ -902,6 +1019,10 @@ class Runner:
         cfg = self.cfg
         last_message = ""
         tried_wg: set[str] = set()
+        def _jlog(msg: str) -> None:
+            self._touch_worker_activity(wid)
+            self._log_job(job, msg)
+
         for attempt in range(1, 4):
             alias = random_alias(cfg.mail_domain)
             context = None
@@ -929,11 +1050,13 @@ class Runner:
                     active_proxy = wg_tunnel.proxy_url
                     ovpn_name = wg_tunnel.name
                     vpn_ip = wg_tunnel.exit_ip
+                    self._mark_worker_active(wid, job.email, session, wg_name=ovpn_name, wg_tunnel=wg_tunnel)
                     context = session.new_context(active_proxy, block_media=bool(cfg.block_media))
                     net_label = f"WG {ovpn_name} ({vpn_ip})"
                 else:
                     session.ensure_started()
                     active_proxy = self._pick_proxy()
+                    self._mark_worker_active(wid, job.email, session, wg_name="")
                     context = session.new_context(active_proxy, block_media=bool(cfg.block_media))
                     px_lbl = self._format_ip_label(proxy_raw=active_proxy) if active_proxy else "may"
                     net_label = f"proxy {px_lbl}"
@@ -944,13 +1067,13 @@ class Runner:
                     "shopmailmmo": "ShopMailMMO API",
                     "gmail94": "Gmail94 API",
                 }.get(job_otp_mode, job_otp_mode)
-                self._log_job(job, f"bắt đầu (alias {alias}, OTP: {otp_tag}, {net_label})")
+                _jlog(f"bắt đầu (alias {alias}, OTP: {otp_tag}, {net_label})")
 
                 def _resolve_ref() -> str:
                     if cfg.auto_invite:
                         picked = self.writer.last_invite_code()
                         if picked:
-                            self._log_job(job, f"Auto Mời -> lấy mã từ dòng trên: {picked}")
+                            _jlog(f"Auto Mời -> lấy mã từ dòng trên: {picked}")
                             return picked
                     return (cfg.referral_code or "").strip().upper()
 
@@ -960,7 +1083,7 @@ class Runner:
                     self.mailbox,
                     self.mailbox_lock,
                     job.email,
-                    lambda m: self._log_job(job, m),
+                    _jlog,
                     otp_mode=job_otp_mode,
                     referral_resolver=_resolve_ref,
                     proxy_url=active_proxy,
@@ -968,12 +1091,12 @@ class Runner:
                 )
                 page = result["page"]
                 pre_cookies = snapshot_context_cookies(context) if (cfg.export_noise or cfg.hub_auto_import) else []
-                self._log_job(job, f"mã mời {result['invite']} -> chuyển sang Meta")
+                _jlog(f"mã mời {result['invite']} -> chuyển sang Meta")
                 try:
-                    final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, lambda m: self._log_job(job, m)) or alias
+                    final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, _jlog) or alias
                 except Exception as swap_exc:
-                    self._log_job(job, f"! đổi email Meta lỗi lần 1 ({str(swap_exc)[:100]}) -> thử lại trong cùng phiên")
-                    final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, lambda m: self._log_job(job, m)) or alias
+                    _jlog(f"! đổi email Meta lỗi lần 1 ({str(swap_exc)[:100]}) -> thử lại trong cùng phiên")
+                    final_alias = meta_swap_email(context, cfg, self.mailbox, job.email, alias, _jlog) or alias
                 hub_status = ""
                 rec = None
                 if cfg.export_noise or cfg.hub_auto_import:
@@ -987,7 +1110,7 @@ class Runner:
                         proxy_raw=("" if wg_tunnel is not None else active_proxy),
                         warmup_vm=bool(cfg.noise_warmup_vm or cfg.hub_auto_import),
                         fallback_cookies=pre_cookies,
-                        log=lambda m: self._log_job(job, m),
+                        log=_jlog,
                         async_warmup=(not bool(cfg.hub_auto_import)),
                         ensure_vml=bool(cfg.hub_auto_import),
                     )
@@ -997,7 +1120,7 @@ class Runner:
                         hub_url=cfg.hub_url,
                         api_key=cfg.hub_api_key,
                         enabled=True,
-                        log=lambda m: self._log_job(job, m),
+                        log=_jlog,
                     )
                     hub_status = "Đã import cookie" if hub_ok else f"Lỗi Hub: {hub_info[:50]}"
                 status = "Thành công" if result.get("redeemed") else "Thành công (chưa quy đổi mã)"
@@ -1020,21 +1143,25 @@ class Runner:
                     self._gmail_ok_ts_24h[low_m] = cur_24h
                 wg_reusable = True
                 wg_succeeded = True
-                self._log_job(job, f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
+                _jlog(f"HOÀN TẤT - email thay the: {final_alias} (gmail {job.email} da xoa khoi Meta, dung lai duoc)")
                 return (True, "")
             except (Gmail94FatalError, ShopMailMMOFatalError, OtpCodeSmsFatalError) as exc:
                 last_message = str(exc)
-                self._log_job(job, f"LỖI API MAIL: {last_message}")
+                _jlog(f"LỖI API MAIL: {last_message}")
                 self.stop.set()
                 break
             except Exception as exc:
                 if self.force_stop_event.is_set():
                     self._log_job(job, "đã dừng ngay theo yêu cầu")
                     return (False, "Đã dừng ngay")
-                message = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
+                wd_killed, wd_reason = self._peek_worker_killed(wid)
+                if wd_killed:
+                    message = wd_reason
+                else:
+                    message = str(exc).splitlines()[0][:180] if str(exc) else exc.__class__.__name__
                 last_message = message
                 low_msg = message.lower()
-                is_net_err = isinstance(exc, WGError) or any(
+                is_net_err = wd_killed or isinstance(exc, WGError) or any(
                     k in low_msg
                     for k in (
                         "err_timed_out",
@@ -1084,11 +1211,11 @@ class Runner:
                 )
                 self._log_job(job, f"LỖI (lần {attempt}/3): {message}")
                 rescued = False
-                if isinstance(exc, RescuableGateError):
+                if (not wd_killed) and isinstance(exc, RescuableGateError):
                     rescued = self._try_rescue_gmail(job, context, exc)
                     if rescued:
                         last_message = f"Đã gỡ Gmail khỏi acc lỗi ({exc.gate}) - có thể chạy lại"
-                if (not rescued) and cfg.screenshots_on_error and context is not None:
+                if (not rescued) and (not wd_killed) and cfg.screenshots_on_error and context is not None:
                     for index, tab in enumerate(list(context.pages), start=1):
                         shot = save_shot(tab, cfg, f"{job.email}_a{attempt}_p{index}")
                         if shot:
@@ -1098,7 +1225,7 @@ class Runner:
                     or (len(self.proxies) > 1)
                 )
                 is_checkpoint = isinstance(exc, RescuableGateError) and exc.gate == "checkpoint"
-                should_retry = rescued or isinstance(exc, WGError) or (
+                should_retry = rescued or wd_killed or isinstance(exc, WGError) or (
                     self._retryable(message) and (can_rotate_ip or not is_checkpoint)
                 )
                 if attempt < 3 and should_retry and not self.stop.is_set():
@@ -1116,6 +1243,7 @@ class Runner:
                         context.close()
                     except Exception:
                         pass
+                self._clear_worker_active(wid)
                 if wg_tunnel is not None and self.wg_pool is not None:
                     self.wg_pool.release(
                         wg_tunnel,

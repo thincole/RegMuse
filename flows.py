@@ -288,10 +288,30 @@ def _click_label_any(page: Page, labels: tuple[str, ...]) -> str:
     return ""
 
 
+def _is_browser_closed_exc(exc: BaseException) -> bool:
+    txt = (str(exc) or "").lower()
+    return any(
+        k in txt
+        for k in (
+            "has been closed",
+            "target closed",
+            "connection closed",
+            "pipe closed",
+            "target crashed",
+            "browser closed",
+        )
+    )
+
+
 def _body_lower(page: Page) -> str:
+    if page.is_closed():
+        raise FlowError("Trang trình duyệt đã đóng")
     try:
         return page.inner_text("body", timeout=5000).lower()
-    except Exception:
+    except Exception as exc:
+        if page.is_closed() or _is_browser_closed_exc(exc):
+            short = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
+            raise FlowError(f"Trang trình duyệt đã đóng ({short})") from exc
         return ""
 
 
@@ -321,6 +341,8 @@ def _is_meta_choice_text(low: str) -> bool:
 
 def muse_stage(page: Page, body_low: str | None = None) -> str:
     """Doan xem muse.ai dang o man hinh nao (chi doc inner_text('body') 1 lan moi nhip)."""
+    if page.is_closed():
+        raise FlowError("Trang trình duyệt đã đóng")
     low = _body_lower(page) if body_low is None else body_low
     if "đang tạo tài khoản" in low or "creating account" in low:
         return "processing"
@@ -336,8 +358,9 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
             and page.locator('[data-pel-click="login_birthday_continue_click"]').count() > 0
         ):
             return "birthday"
-    except Exception:
-        pass
+    except Exception as exc:
+        if page.is_closed() or _is_browser_closed_exc(exc):
+            raise FlowError("Trang trình duyệt đã đóng") from exc
     if (
         "ngày sinh của bạn là khi nào" in low
         or "what's your birthday" in low
@@ -348,8 +371,9 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
         try:
             if page.locator("select").count() >= 3:
                 return "birthday"
-        except Exception:
-            pass
+        except Exception as exc:
+            if page.is_closed() or _is_browser_closed_exc(exc):
+                raise FlowError("Trang trình duyệt đã đóng") from exc
     try:
         if page.locator('[aria-label="Mời"]').count() > 0:
             if (
@@ -359,8 +383,9 @@ def muse_stage(page: Page, body_low: str | None = None) -> str:
             ):
                 return "name_modal"
             return "chat"
-    except Exception:
-        pass
+    except Exception as exc:
+        if page.is_closed() or _is_browser_closed_exc(exc):
+            raise FlowError("Trang trình duyệt đã đóng") from exc
     if (
         "thêm họ tên của bạn" in low
         or "chúng tôi cần biết họ và tên của bạn" in low
@@ -549,13 +574,23 @@ def handle_terms_consent(page: Page, log: Log) -> bool:
         return False
 
 
-def wait_muse_stage(page: Page, log: Log, timeout: float = 180, skip_birthday: bool = False) -> str:
+def wait_muse_stage(
+    page: Page,
+    log: Log,
+    timeout: float = 180,
+    skip_birthday: bool = False,
+    stop_event=None,
+) -> str:
     deadline = time.time() + timeout
     last = ""
     welcome_since = 0.0
     refresh_tries = 0
     terms_tries = 0
     while time.time() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            raise FlowError("Đã dừng ngay")
+        if page.is_closed():
+            raise FlowError("Trang trình duyệt đã đóng")
         low = _body_lower(page)
         stage = muse_stage(page, body_low=low)
         if stage == "cookie_consent":
@@ -768,6 +803,7 @@ def complete_muse_flow(
     referral_resolver: Callable[[], str] | None,
     stage: str,
     is_new_account: bool = False,
+    stop_event=None,
 ) -> dict:
     """Tiep tuc tu man hinh Muse hien tai den khi co ma moi (ca Playwright lan HTTP fallback)."""
     new_acc_labels = (
@@ -806,19 +842,19 @@ def complete_muse_flow(
                 break
         if stage == "meta_choice":
             raise FlowError("Khong bam duoc nut chon tai khoan o man chon Tai khoan Meta")
-        stage = wait_muse_stage(page, log, timeout=180)
+        stage = wait_muse_stage(page, log, timeout=180, stop_event=stop_event)
         log(f"  + sau chon tai khoan: {stage}")
 
     if stage == "birthday":
         is_new_account = True
         fill_birthday(page, log)
         page.wait_for_timeout(800)
-        stage = wait_muse_stage(page, log, timeout=240, skip_birthday=True)
+        stage = wait_muse_stage(page, log, timeout=240, skip_birthday=True, stop_event=stop_event)
         log(f"  + sau ho so: {stage}")
 
     if stage == "terms_consent":
         handle_terms_consent(page, log)
-        stage = wait_muse_stage(page, log, timeout=120, skip_birthday=True)
+        stage = wait_muse_stage(page, log, timeout=120, skip_birthday=True, stop_event=stop_event)
         log(f"  + sau dieu khoan khu vuc: {stage}")
 
     if stage == "disclosure":
@@ -1263,9 +1299,9 @@ def muse_signup(
         type_otp(page, code, log)
         page.wait_for_timeout(700)
         try:
-            stage = wait_muse_stage(page, log, timeout=120)
+            stage = wait_muse_stage(page, log, timeout=120, stop_event=stop_event)
         except FlowError:
-            if has_text(page, "Nhập mã"):
+            if not (stop_event is not None and stop_event.is_set()) and not page.is_closed() and has_text(page, "Nhập mã"):
                 stage = "bad_otp"
             else:
                 raise
@@ -1303,6 +1339,7 @@ def muse_signup(
         log,
         referral_resolver,
         stage,
+        stop_event=stop_event,
     )
 
 
